@@ -27,10 +27,11 @@ const HEADLESS_HINT = 'For headless use, import the credentials once from a desk
 
 /**
  * The alias as a command argument: itself when a shell passes it through
- * unchanged, otherwise a placeholder. An alias with a space or a shell
- * metacharacter must not be pasted into a command line as-is.
+ * unchanged and the CLI cannot take it for an option, otherwise a placeholder.
+ * An alias with a space, a shell metacharacter or a leading `-` must not be
+ * pasted into a command line as-is.
  */
-const aliasArg = (alias: string): string => /^[A-Za-z0-9._-]+$/.test(alias) ? alias : '<alias>';
+const aliasArg = (alias: string): string => /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(alias) ? alias : '<alias>';
 
 /**
  * SDK failures that retrying cannot fix, matched on the SDK's own message text
@@ -66,7 +67,7 @@ const SDK_FAILURES: ReadonlyArray<{
     {
         // Key unavailable in a non-interactive session (credential-store read/write),
         // or the reset prompt declined in an interactive one.
-        pattern: /Stored credentials at .* (?:could not be read|were not reset)|Could not write the credential encryption key to the OS keyring/,
+        pattern: /Stored credentials at .* (?:could not be read|were not reset)/,
         code: 'NEX_AUTH_STORE_UNAVAILABLE',
         // Usually a key this session cannot reach; a damaged file fails the same
         // way, so this says what the lookup did rather than promising the data is good.
@@ -75,6 +76,19 @@ const SDK_FAILURES: ReadonlyArray<{
             'The lookup left the stored credentials unchanged; do not delete them. Run from a session where the ' +
             'keyring unlocks, or, if now-sdk was set up with SN_SDK_KEY_SOURCE=env, set the same SN_SDK_KEY_SOURCE ' +
             `and SN_SDK_ENCRYPTION_KEY for this process. ${HEADLESS_HINT}`,
+    },
+    {
+        // A lookup reaches this from the SDK's first-run migration: it read the pre-4.14
+        // keyring copy, wrote credentials.enc, failed to save the new key, and removed
+        // the file again. Nothing was read wrongly, and the keyring copy is untouched.
+        pattern: /Could not write the credential encryption key to the OS keyring/,
+        code: 'NEX_AUTH_STORE_UNAVAILABLE',
+        remediation: () => 'now-sdk 4.14+ could not save its encryption key to the OS keyring while moving the ' +
+            `credentials into ${SDK_STORE}, so it moved nothing; the credentials stored by the older now-sdk are ` +
+            'still in the OS keyring. Run once from a session where the keyring is writable, or set ' +
+            'SN_SDK_KEY_SOURCE=env with a base64-encoded 32-byte SN_SDK_ENCRYPTION_KEY. For headless use, import ' +
+            'them once from a desktop session with `sn-credstore import --from keyring` and run with sn-credstore ' +
+            '(nex --cred-store, or SN_CRED_STORE_ENABLE=1 for the MCP server).',
     },
     {
         pattern: /is not set, but encrypted credentials exist at|Could not decrypt the stored credentials at .* with SN_SDK_ENCRYPTION_KEY/,
