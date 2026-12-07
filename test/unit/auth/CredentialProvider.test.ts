@@ -81,6 +81,9 @@ const SDK_MESSAGES = {
     unknownSource: 'Unknown SN_SDK_KEY_SOURCE "vault". Expected one of: keyring, env.',
     preAuthenticated: 'Pre-authenticated sessions do not expose raw credentials. Use credentialProvider instead.',
     sessionIncomplete: 'Session auth is missing required environment variable: SN_SDK_INSTANCE_URL',
+    ciBasicIncomplete: 'CI basic auth is missing required environment variables: SN_SDK_USER, SN_SDK_USER_PWD',
+    ciOAuthIncomplete: 'CI OAuth client_credentials is missing required environment variables: SN_SDK_OAUTH_CLIENT_SECRET',
+    ciAuthType: 'Unsupported value for SN_SDK_AUTH_TYPE: "synthetic-misplaced-secret". Expected "basic" or "oauth".',
     newerFormat: 'Stored credentials were written in format version 2, but this version of now-sdk only supports up to version 1. Upgrade now-sdk to read them.',
 };
 
@@ -224,7 +227,19 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation).toContain('Unset those variables');
     });
 
-    it.each(Object.entries(SDK_MESSAGES).filter(([name]) => !['aliasMissing', 'preAuthenticated', 'sessionIncomplete'].includes(name)))(
+    it.each([
+        ['ciBasicIncomplete', 'set SN_SDK_USER, SN_SDK_USER_PWD'],
+        ['ciOAuthIncomplete', 'set SN_SDK_OAUTH_CLIENT_SECRET'],
+        ['ciAuthType', 'SN_SDK_AUTH_TYPE must be "basic" or "oauth"'],
+    ] as const)('reports incomplete CI-install credentials (%s) as a configuration error naming only variables', async (name, advice) => {
+        const failure = await failureFor(new Error(SDK_MESSAGES[name]));
+        expect(failure.code).toBe('NEX_AUTH_INVALID');
+        expect(failure.remediation).toContain(advice);
+        expect(failure.remediation).toContain('unset SN_SDK_NODE_ENV');
+        expect(failure.remediation).not.toContain('synthetic-misplaced-secret');
+    });
+
+    it.each(Object.entries(SDK_MESSAGES).filter(([name]) => !['aliasMissing', 'preAuthenticated', 'sessionIncomplete', 'ciBasicIncomplete', 'ciOAuthIncomplete', 'ciAuthType'].includes(name)))(
         'reports %s as an unavailable store, without the SDK text or its delete advice',
         async (_name, message) => {
             const failure = await failureFor(new Error(message));
@@ -278,6 +293,12 @@ describe('SDK 4.14 credential-store failures', () => {
             '`Unknown ${KEY_SOURCE_ENV_VAR} "${source}".',
             "'Pre-authenticated sessions do not expose raw credentials. Use credentialProvider instead.'",
             "'Session auth is missing required environment variable: SN_SDK_INSTANCE_URL'",
+            "`CI basic auth is missing required environment variables: ${missing.join(', ')}`",
+            "`CI OAuth client_credentials is missing required environment variables: ${missing.join(', ')}`",
+            "`Unsupported value for SN_SDK_AUTH_TYPE: ",
+            // CI_VARIABLES must cover every name these errors can list.
+            "['SN_SDK_INSTANCE_URL', 'SN_SDK_USER', 'SN_SDK_USER_PWD']",
+            "['SN_SDK_INSTANCE_URL', 'SN_SDK_OAUTH_CLIENT_ID', 'SN_SDK_OAUTH_CLIENT_SECRET']",
             '`Stored credentials were written in format version ${foundVersion}, but this version of now-sdk `',
             '`only supports up to version ${FORMAT_VERSION}. ',
             // The templates above interpolate these; the patterns match their values.

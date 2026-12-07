@@ -57,6 +57,10 @@ const aliasArg = (alias: string): string => /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.tes
  * That wipes credentials the right key can still decrypt, so none of the
  * remediations below repeat it.
  */
+/** The variables now-sdk's CI-install credentials read; the only names repeated from its errors. */
+const CI_VARIABLES = new Set(['SN_SDK_INSTANCE_URL', 'SN_SDK_USER', 'SN_SDK_USER_PWD', 'SN_SDK_OAUTH_CLIENT_ID',
+    'SN_SDK_OAUTH_CLIENT_SECRET']);
+
 const SDK_FAILURES: ReadonlyArray<{
     pattern: RegExp;
     code: 'NEX_AUTH_ALIAS_NOT_FOUND' | 'NEX_AUTH_STORE_UNAVAILABLE' | 'NEX_AUTH_INVALID';
@@ -96,6 +100,20 @@ const SDK_FAILURES: ReadonlyArray<{
         remediation: () => 'A pre-authenticated now-sdk session (SN_SDK_SESSION_TOKEN or SN_SDK_SESSION_BEARER_TOKEN, ' +
             'with SN_SDK_INSTANCE_URL) is set, and it does not expose credentials to this caller. Unset those ' +
             'variables to use the stored alias.',
+    },
+    {
+        // CI-install credentials (SN_SDK_NODE_ENV=SN_SDK_CI_INSTALL) with a variable
+        // missing, or an unknown SN_SDK_AUTH_TYPE: the same environment fails every
+        // time. Only recognised names are repeated; the SDK quotes SN_SDK_AUTH_TYPE's
+        // value, which may be a secret set in the wrong variable.
+        pattern: /CI (?:basic auth|OAuth client_credentials) is missing required environment variables: ([A-Z_, ]+)|Unsupported value for SN_SDK_AUTH_TYPE/,
+        code: 'NEX_AUTH_INVALID',
+        remediation: (_alias, [, names]) => {
+            const missing = (names ?? '').split(',').map(name => name.trim()).filter(name => CI_VARIABLES.has(name));
+            return 'CI-install credentials are selected (SN_SDK_NODE_ENV=SN_SDK_CI_INSTALL) but incomplete: ' +
+                (missing.length > 0 ? `set ${missing.join(', ')}` : 'SN_SDK_AUTH_TYPE must be "basic" or "oauth"') +
+                ', or unset SN_SDK_NODE_ENV to use the stored alias.';
+        },
     },
     {
         // Key unavailable in a non-interactive session (credential-store read/write),
