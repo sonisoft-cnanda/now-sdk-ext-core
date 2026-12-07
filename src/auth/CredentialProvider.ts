@@ -26,6 +26,13 @@ const HEADLESS_HINT = 'For headless use, import the credentials once from a desk
     '`sn-credstore import --from now-sdk` and run with sn-credstore (nex --cred-store, or SN_CRED_STORE_ENABLE=1 for the MCP server).';
 
 /**
+ * The alias as a command argument: itself when a shell passes it through
+ * unchanged, otherwise a placeholder. An alias with a space or a shell
+ * metacharacter must not be pasted into a command line as-is.
+ */
+const aliasArg = (alias: string): string => /^[A-Za-z0-9._-]+$/.test(alias) ? alias : '<alias>';
+
+/**
  * SDK failures that retrying cannot fix, matched on the SDK's own message text
  * (the SDK throws plain Errors). The texts are pinned by CredentialProvider.test.ts
  * against @servicenow/sdk-cli 4.14.4.
@@ -46,28 +53,35 @@ const SDK_FAILURES: ReadonlyArray<{
             ? `No stored credentials for alias ${JSON.stringify(alias)} in the sn-credstore store this process uses. Check with ` +
               '`sn-credstore list`; import aliases added with now-sdk via `sn-credstore import --from now-sdk` ' +
               '(now-sdk 4.14+) or `--from keyring` (4.13 and older), or add it with ' +
-              `\`now-sdk-x auth --add <instance> --alias ${alias}\`.`
-            : `No stored credentials for alias ${JSON.stringify(alias)} in the SDK credential store. Add it with ` +
-              `\`now-sdk auth --add <instance> --alias ${alias}\`. now-sdk 4.14+ keeps credentials in ${SDK_STORE} ` +
-              'and stops reading the OS keyring once that file exists, so an alias added later by now-sdk 4.13 or ' +
-              'older is not visible here: add it again with now-sdk 4.14 or newer.',
+              `\`now-sdk-x auth --add <instance> --alias ${aliasArg(alias)}\`.`
+            // Ambiguous without the shim: the SDK's legacy keyring read swallows a
+            // locked-keyring error and reports the store empty, exactly like a missing alias.
+            : `No stored credentials for alias ${JSON.stringify(alias)} in the SDK credential store. If the alias was ` +
+              'stored by now-sdk 4.13 or older and this session cannot unlock the OS keyring (SSH, systemd, CI, a ' +
+              'locked wallet), the SDK reports it as missing: run from a session where the keyring unlocks. ' +
+              `Otherwise add it with \`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`. now-sdk 4.14+ ` +
+              `keeps credentials in ${SDK_STORE} and stops reading the OS keyring once that file exists, so an alias ` +
+              'added later by now-sdk 4.13 or older is not visible here: add it again with now-sdk 4.14 or newer.',
     },
     {
         // Key unavailable in a non-interactive session (credential-store read/write),
         // or the reset prompt declined in an interactive one.
         pattern: /Stored credentials at .* (?:could not be read|were not reset)|Could not write the credential encryption key to the OS keyring/,
         code: 'NEX_AUTH_STORE_UNAVAILABLE',
-        remediation: () => `The SDK credential store ${SDK_STORE} cannot be used here: its encryption key is in the ` +
-            'OS keyring, which this session cannot unlock (SSH, systemd, CI, a container, or a locked wallet). ' +
-            'The stored credentials are intact; do not delete them. Run from a session where the keyring unlocks, ' +
-            'or, if now-sdk was set up with SN_SDK_KEY_SOURCE=env, set the same SN_SDK_KEY_SOURCE and ' +
-            `SN_SDK_ENCRYPTION_KEY for this process. ${HEADLESS_HINT}`,
+        // Usually a key this session cannot reach; a damaged file fails the same
+        // way, so this says what the lookup did rather than promising the data is good.
+        remediation: () => `The SDK credential store ${SDK_STORE} could not be read here. Most often its encryption ` +
+            'key is in an OS keyring this session cannot unlock (SSH, systemd, CI, a container, or a locked wallet). ' +
+            'The lookup left the stored credentials unchanged; do not delete them. Run from a session where the ' +
+            'keyring unlocks, or, if now-sdk was set up with SN_SDK_KEY_SOURCE=env, set the same SN_SDK_KEY_SOURCE ' +
+            `and SN_SDK_ENCRYPTION_KEY for this process. ${HEADLESS_HINT}`,
     },
     {
         pattern: /is not set, but encrypted credentials exist at|Could not decrypt the stored credentials at .* with SN_SDK_ENCRYPTION_KEY/,
         code: 'NEX_AUTH_STORE_UNAVAILABLE',
-        remediation: () => `SN_SDK_KEY_SOURCE=env is set, but SN_SDK_ENCRYPTION_KEY is missing or is not the key ${SDK_STORE} ` +
-            'was written with. Set it to the same key now-sdk uses. The stored credentials were not modified.',
+        remediation: () => `SN_SDK_KEY_SOURCE=env is set, but ${SDK_STORE} could not be read with SN_SDK_ENCRYPTION_KEY: ` +
+            'the key is missing or is not the one the file was written with, or the file is damaged. Set it to the ' +
+            'same key now-sdk uses. The lookup left the stored credentials unchanged.',
     },
     {
         pattern: /SN_SDK_ENCRYPTION_KEY must be a base64-encoded 32-byte key|No encryption key found in SN_SDK_ENCRYPTION_KEY|Unknown SN_SDK_KEY_SOURCE/,

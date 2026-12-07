@@ -103,6 +103,23 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation.match(/"fixture"/g)).toHaveLength(1);
         expect(failure.remediation).toContain('now-sdk auth --add <instance> --alias fixture');
         expect(failure.remediation).toContain('credentials.enc');
+        // A locked keyring reads as an empty legacy store, so "missing" may not be.
+        expect(failure.remediation).toContain('cannot unlock the OS keyring');
+    });
+
+    it('never puts an alias a shell would split or expand into a command', async () => {
+        for (const alias of ['qa west', 'x;rm -rf ~', '$(id)', 'a`b`']) {
+            lookup.mockRejectedValue(new Error(SDK_MESSAGES.aliasMissing.replace('fixture', alias)));
+            for (const patched of [false, true]) {
+                if (patched) process.env.NOW_SDK_KEYCHAIN_PATCHED = '1';
+                else delete process.env.NOW_SDK_KEYCHAIN_PATCHED;
+                const failure = await resolveSessionCredentials(alias).catch((error: unknown) => error as {code: string; remediation: string});
+                expect(failure.code).toBe('NEX_AUTH_ALIAS_NOT_FOUND');
+                expect(failure.remediation).toContain('--alias <alias>`');
+                expect(failure.remediation).toContain(JSON.stringify(alias));
+                expect(failure.remediation.split(JSON.stringify(alias))).toHaveLength(2);
+            }
+        }
     });
 
     it('points a missing alias at sn-credstore when its shim owns storage', async () => {
@@ -128,7 +145,9 @@ describe('SDK 4.14 credential-store failures', () => {
 
     it('tells a session without a keyring how to proceed', async () => {
         const failure = await failureFor(new Error(SDK_MESSAGES.keyUnreadable));
-        expect(failure.remediation).toContain('intact');
+        // What the lookup did, not a promise: a damaged file fails the same way.
+        expect(failure.remediation).toContain('left the stored credentials unchanged');
+        expect(failure.remediation).not.toContain('intact');
         expect(failure.remediation).toContain('SN_SDK_KEY_SOURCE=env');
         expect(failure.remediation).toContain('sn-credstore import --from now-sdk');
     });
@@ -163,6 +182,9 @@ describe('SDK 4.14 credential-store failures', () => {
             '`No encryption key found in ${exports.KEY_ENV_VAR}. `',
             '`Unknown ${KEY_SOURCE_ENV_VAR} "${source}".',
             '`Stored credentials were written in format version ${foundVersion}, but',
+            // The templates above interpolate these; the patterns match their values.
+            "const KEY_SOURCE_ENV_VAR = 'SN_SDK_KEY_SOURCE';",
+            "exports.KEY_ENV_VAR = 'SN_SDK_ENCRYPTION_KEY';",
         ]) {
             expect(source).toContain(fragment);
         }
