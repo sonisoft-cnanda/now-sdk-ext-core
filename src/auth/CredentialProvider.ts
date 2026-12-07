@@ -91,10 +91,10 @@ const SDK_FAILURES: ReadonlyArray<{
     {
         // SN_SDK_INSTANCE_URL with a session or bearer token: the SDK refuses to hand
         // raw credentials to a caller. A configuration error; retrying cannot help.
-        pattern: /Pre-authenticated sessions do not expose raw credentials/,
+        pattern: /Pre-authenticated sessions do not expose raw credentials|Session auth is missing required environment variable: SN_SDK_INSTANCE_URL/,
         code: 'NEX_AUTH_INVALID',
-        remediation: () => 'A pre-authenticated now-sdk session (SN_SDK_INSTANCE_URL with SN_SDK_SESSION_TOKEN or ' +
-            'SN_SDK_SESSION_BEARER_TOKEN) is set, and it does not expose credentials to this caller. Unset those ' +
+        remediation: () => 'A pre-authenticated now-sdk session (SN_SDK_SESSION_TOKEN or SN_SDK_SESSION_BEARER_TOKEN, ' +
+            'with SN_SDK_INSTANCE_URL) is set, and it does not expose credentials to this caller. Unset those ' +
             'variables to use the stored alias.',
     },
     {
@@ -206,8 +206,8 @@ function classifyLookupFailure(alias: string, error: unknown): SessionAuthError 
 
 /**
  * The safe report of a failed SDK credential lookup, for a caller that calls
- * `getCredentials()` itself (for example to keep the SDK's session-token
- * overrides, which `resolveSessionCredentials` refuses). Never repeats the SDK's
+ * `getCredentials()` itself (for example to keep the SDK's CI-install
+ * credentials, which `resolveSessionCredentials` refuses). Never repeats the SDK's
  * message: it can suggest `now-sdk auth --delete all`, or quote an invalid key
  * setting.
  */

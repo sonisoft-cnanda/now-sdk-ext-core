@@ -15,8 +15,7 @@
  *   node --loader ts-node/esm syslog-tail-cli.ts --instance your-instance
  */
 
-import { SyslogReader, ServiceNowInstance, ServiceNowSettingsInstance } from '../../src';
-import { getCredentials } from "@servicenow/sdk-cli/dist/auth/index.js";
+import { SyslogReader, ServiceNowInstance, ServiceNowSettingsInstance, resolveSessionCredentials } from '../../src';
 
 // Parse command line arguments
 const args = process.argv.slice(2);
@@ -46,7 +45,9 @@ async function main() {
         
         // Get credentials and create instance
         console.log(`🔌 Connecting to instance: ${instanceAlias}...`);
-        const credential = await getCredentials(instanceAlias);
+        // A failure is a SessionAuthError whose message is safe to print, unlike the
+        // SDK's own, which can advise `now-sdk auth --delete all`.
+        const credential = await resolveSessionCredentials(instanceAlias);
         
         if (!credential) {
             console.error(`❌ No credentials found for instance alias: ${instanceAlias}`);
