@@ -1011,11 +1011,11 @@ The new lock protocol cannot safely run alongside older clients.
 sn-credstore also refuses `@servicenow/sdk-cli` versions it has not reviewed, including
 the copy behind a globally installed `now-sdk`. ServiceNow SDK 4.14.x, which keeps
 credentials in `~/.now-sdk/credentials.enc` rather than the OS keyring, needs
-sn-credstore 1.6.0 or later, which this package requires. To move credentials into
-sn-credstore, import from the store your newest `now-sdk` uses:
-`sn-credstore import --from now-sdk` once any now-sdk 4.14 or newer has run on the
-host (it stops updating the keyring copy), `--from keyring` only if every now-sdk
-there is 4.13 or older.
+sn-credstore 1.6.0 or later. To move credentials into sn-credstore, import from the
+store that is current: `sn-credstore import --from now-sdk` when `credentials.enc`
+exists (a now-sdk 4.14+ has migrated the credentials there and stopped updating the
+keyring copy), otherwise `--from keyring`. `--from keyring` refuses a stale copy by
+itself.
 
 Long-running embedders can supply a `credentialProvider` in
 `ServiceNowSettingsInstance`:

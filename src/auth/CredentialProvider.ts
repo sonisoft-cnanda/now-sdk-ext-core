@@ -195,6 +195,17 @@ function classifyLookupFailure(alias: string, error: unknown): SessionAuthError 
     return new SessionAuthError('NEX_AUTH_TEMPORARY', `Credential lookup or renewal failed for alias ${JSON.stringify(alias)}. Check the backend and instance connectivity, then retry.`);
 }
 
+/**
+ * The safe report of a failed SDK credential lookup, for a caller that calls
+ * `getCredentials()` itself (for example to keep the SDK's session-token
+ * overrides, which `resolveSessionCredentials` refuses). Never repeats the SDK's
+ * message: it can suggest `now-sdk auth --delete all`, or quote an invalid key
+ * setting.
+ */
+export function classifyCredentialLookupFailure(alias: string, error: unknown): SessionAuthError {
+    return error instanceof SessionAuthError ? error : classifyLookupFailure(alias, error);
+}
+
 /** Validate untyped credentials without including credential material in errors. */
 export function sessionCredentials(value: unknown): SessionCredentials {
     if (value && typeof value === 'object') {

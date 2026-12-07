@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { getCredentials } from '@servicenow/sdk-cli/dist/auth/index.js';
+import { classifyCredentialLookupFailure } from '../auth/CredentialProvider';
 import { ServiceNowInstance, ServiceNowSettingsInstance } from '../sn/ServiceNowInstance';
 import { UpdateSetManager } from '../sn/updateset/UpdateSetManager';
 
@@ -23,7 +24,18 @@ async function main(): Promise<void> {
         return;
     }
 
-    const credential = await getCredentials(alias);
+    let credential: Awaited<ReturnType<typeof getCredentials>>;
+    try {
+        // getCredentials directly, so SDK session-token overrides keep working here.
+        credential = await getCredentials(alias);
+    } catch (error: unknown) {
+        // Never the SDK's own text: it can advise `now-sdk auth --delete all` for
+        // credentials the right key can still read, or quote an invalid key setting.
+        const failure = classifyCredentialLookupFailure(alias, error);
+        console.error(`${failure.code}: ${failure.remediation}`);
+        process.exitCode = 1;
+        return;
+    }
     if (!credential) {
         console.error(`No credentials found for alias: ${alias}`);
         process.exitCode = 1;

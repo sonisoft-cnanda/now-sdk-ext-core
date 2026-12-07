@@ -142,6 +142,16 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation).toContain('cannot unlock the OS keyring');
     });
 
+    it('classifies a lookup a caller made itself, without the SDK text or its delete advice', async () => {
+        const {classifyCredentialLookupFailure} = await import('../../../src/auth/CredentialProvider');
+        const failure = classifyCredentialLookupFailure('fixture', new Error(SDK_MESSAGES.keyUnreadable));
+        expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
+        expect(failure.remediation).not.toContain('--delete');
+        expect(failure.remediation).not.toContain(SDK_STORE_PATH);
+        const echoed = classifyCredentialLookupFailure('fixture', new Error(SDK_MESSAGES.unknownSource));
+        expect(echoed.remediation).not.toContain('vault');
+    });
+
     it('reports a credential directory it cannot write as an unavailable store, without its path', async () => {
         const denied = Object.assign(new Error(`EROFS: read-only file system, open '${SDK_STORE_PATH}.tmp'`),
             {code: 'EROFS', syscall: 'open', path: `${SDK_STORE_PATH}.tmp`});
