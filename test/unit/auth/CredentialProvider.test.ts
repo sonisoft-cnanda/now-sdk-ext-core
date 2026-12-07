@@ -98,6 +98,9 @@ describe('SDK 4.14 credential-store failures', () => {
     it('reports a missing alias as not found, not as a temporary failure', async () => {
         const failure = await failureFor(new Error(SDK_MESSAGES.aliasMissing));
         expect(failure.code).toBe('NEX_AUTH_ALIAS_NOT_FOUND');
+        expect(failure.remediation).toMatch(/^No stored credentials for alias "fixture"/);
+        // Named once: the alias is not prefixed onto a text that already names it.
+        expect(failure.remediation.match(/"fixture"/g)).toHaveLength(1);
         expect(failure.remediation).toContain('now-sdk auth --add <instance> --alias fixture');
         expect(failure.remediation).toContain('credentials.enc');
     });

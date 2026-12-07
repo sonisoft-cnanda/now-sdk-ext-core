@@ -43,11 +43,11 @@ const SDK_FAILURES: ReadonlyArray<{
         pattern: /Could not find stored credentials for alias/,
         code: 'NEX_AUTH_ALIAS_NOT_FOUND',
         remediation: alias => credstoreActive()
-            ? `Alias ${JSON.stringify(alias)} is not in the sn-credstore store this process uses. Check with ` +
+            ? `No stored credentials for alias ${JSON.stringify(alias)} in the sn-credstore store this process uses. Check with ` +
               '`sn-credstore list`; import aliases added with now-sdk via `sn-credstore import --from now-sdk` ' +
               '(now-sdk 4.14+) or `--from keyring` (4.13 and older), or add it with ' +
               `\`now-sdk-x auth --add <instance> --alias ${alias}\`.`
-            : `Alias ${JSON.stringify(alias)} is not in the SDK credential store. Add it with ` +
+            : `No stored credentials for alias ${JSON.stringify(alias)} in the SDK credential store. Add it with ` +
               `\`now-sdk auth --add <instance> --alias ${alias}\`. now-sdk 4.14+ keeps credentials in ${SDK_STORE} ` +
               'and stops reading the OS keyring once that file exists, so an alias added later by now-sdk 4.13 or ' +
               'older is not visible here: add it again with now-sdk 4.14 or newer.',
@@ -104,7 +104,11 @@ function classifyLookupFailure(alias: string, error: unknown): SessionAuthError 
     }
     const message = error instanceof Error ? error.message : '';
     const known = SDK_FAILURES.find(failure => failure.pattern.test(message));
-    if (known) return new SessionAuthError(known.code, `${label}: ${known.remediation(alias)}`);
+    if (known) {
+        // The not-found text names the alias itself; the others need the label.
+        const remediation = known.remediation(alias);
+        return new SessionAuthError(known.code, known.code === 'NEX_AUTH_ALIAS_NOT_FOUND' ? remediation : `${label}: ${remediation}`);
+    }
     return new SessionAuthError('NEX_AUTH_TEMPORARY', `Credential lookup or renewal failed for alias ${JSON.stringify(alias)}. Check the backend and instance connectivity, then retry.`);
 }
 
