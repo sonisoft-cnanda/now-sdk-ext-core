@@ -16,9 +16,20 @@ function invalidGrant(error: unknown, depth = 0): boolean {
         invalidGrant(value.cause, depth + 1);
 }
 
-/** Set by @sonisoft/sn-credstore once its shim owns the SDK's credential storage. */
+/**
+ * Set in this process by @sonisoft/sn-credstore 1.6+ once its shim owns the SDK's
+ * credential storage. Only an in-process mark proves that: the environment variable
+ * it also sets is inherited by child processes that run without the shim.
+ */
+const CREDSTORE_ACTIVE_SYMBOL = Symbol.for('@sonisoft/sn-credstore.active');
 const CREDSTORE_ACTIVE_ENV_VAR = 'NOW_SDK_KEYCHAIN_PATCHED';
-const credstoreActive = (): boolean => process.env[CREDSTORE_ACTIVE_ENV_VAR] === '1';
+/** Which store a lookup in this process used: sn-credstore's, the SDK's own, or not known. */
+function storageOwner(): 'sn-credstore' | 'sdk' | 'unknown' {
+    if ((globalThis as Record<symbol, unknown>)[CREDSTORE_ACTIVE_SYMBOL] === true) return 'sn-credstore';
+    // The variable without the mark: inherited from a shimmed parent, or an sn-credstore
+    // older than 1.6. Either way the advice cannot assume one store.
+    return process.env[CREDSTORE_ACTIVE_ENV_VAR] === '1' ? 'unknown' : 'sdk';
+}
 
 /** Where the SDK 4.14+ keeps its credentials when sn-credstore is not in use. */
 const SDK_STORE = '~/.now-sdk/credentials.enc (or SN_SDK_CREDENTIALS_DIR)';
@@ -45,24 +56,36 @@ const aliasArg = (alias: string): string => /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.tes
 const SDK_FAILURES: ReadonlyArray<{
     pattern: RegExp;
     code: 'NEX_AUTH_ALIAS_NOT_FOUND' | 'NEX_AUTH_STORE_UNAVAILABLE';
-    remediation: (alias: string) => string;
+    remediation: (alias: string, match: RegExpExecArray) => string;
 }> = [
     {
         pattern: /Could not find stored credentials for alias/,
         code: 'NEX_AUTH_ALIAS_NOT_FOUND',
-        remediation: alias => credstoreActive()
-            ? `No stored credentials for alias ${JSON.stringify(alias)} in the sn-credstore store this process uses. Check with ` +
-              '`sn-credstore list`; import aliases added with now-sdk via `sn-credstore import --from now-sdk` ' +
-              '(now-sdk 4.14+) or `--from keyring` (4.13 and older), or add it with ' +
-              `\`now-sdk-x auth --add <instance> --alias ${aliasArg(alias)}\`.`
-            // Ambiguous without the shim: the SDK's legacy keyring read swallows a
-            // locked-keyring error and reports the store empty, exactly like a missing alias.
-            : `No stored credentials for alias ${JSON.stringify(alias)} in the SDK credential store. If the alias was ` +
-              'stored by now-sdk 4.13 or older and this session cannot unlock the OS keyring (SSH, systemd, CI, a ' +
-              'locked wallet), the SDK reports it as missing: run from a session where the keyring unlocks. ' +
-              `Otherwise add it with \`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`. now-sdk 4.14+ ` +
-              `keeps credentials in ${SDK_STORE} and stops reading the OS keyring once that file exists, so an alias ` +
-              'added later by now-sdk 4.13 or older is not visible here: add it again with now-sdk 4.14 or newer.',
+        remediation: alias => {
+            const missing = `No stored credentials for alias ${JSON.stringify(alias)} in the`;
+            const credstore = 'Check with `sn-credstore list`; import aliases added with now-sdk via ' +
+                '`sn-credstore import --from now-sdk` (now-sdk 4.14+) or `--from keyring` (4.13 and older), or add it ' +
+                `with \`now-sdk-x auth --add <instance> --alias ${aliasArg(alias)}\`.`;
+            switch (storageOwner()) {
+            case 'sn-credstore':
+                return `${missing} sn-credstore store this process uses. ${credstore}`;
+            case 'unknown':
+                return `${missing} credential store this process reads. ${CREDSTORE_ACTIVE_ENV_VAR} is set, but this ` +
+                    'process cannot confirm that sn-credstore owns its credential storage; the variable may be inherited ' +
+                    'from a parent that ran with it. If this process runs with sn-credstore (nex --cred-store, or ' +
+                    `SN_CRED_STORE_ENABLE=1): ${credstore} Otherwise the SDK's own store was read: add it with ` +
+                    `\`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`.`;
+            default:
+                // Ambiguous without the shim: the SDK's legacy keyring read swallows a
+                // locked-keyring error and reports the store empty, exactly like a missing alias.
+                return `${missing} SDK credential store. If the alias was ` +
+                    'stored by now-sdk 4.13 or older and this session cannot unlock the OS keyring (SSH, systemd, CI, a ' +
+                    'locked wallet), the SDK reports it as missing: run from a session where the keyring unlocks. ' +
+                    `Otherwise add it with \`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`. now-sdk 4.14+ ` +
+                    `keeps credentials in ${SDK_STORE} and stops reading the OS keyring once that file exists, so an alias ` +
+                    'added later by now-sdk 4.13 or older is not visible here: add it again with now-sdk 4.14 or newer.';
+            }
+        },
     },
     {
         // Key unavailable in a non-interactive session (credential-store read/write),
@@ -83,12 +106,14 @@ const SDK_FAILURES: ReadonlyArray<{
         // the file again. Nothing was read wrongly, and the keyring copy is untouched.
         pattern: /Could not write the credential encryption key to the OS keyring/,
         code: 'NEX_AUTH_STORE_UNAVAILABLE',
+        // Not the SDK's own SN_SDK_KEY_SOURCE=env advice: with an env key, now-sdk never
+        // reads the older keyring copy, so the same alias would then look missing.
         remediation: () => 'now-sdk 4.14+ could not save its encryption key to the OS keyring while moving the ' +
             `credentials into ${SDK_STORE}, so it moved nothing; the credentials stored by the older now-sdk are ` +
-            'still in the OS keyring. Run once from a session where the keyring is writable, or set ' +
-            'SN_SDK_KEY_SOURCE=env with a base64-encoded 32-byte SN_SDK_ENCRYPTION_KEY. For headless use, import ' +
-            'them once from a desktop session with `sn-credstore import --from keyring` and run with sn-credstore ' +
-            '(nex --cred-store, or SN_CRED_STORE_ENABLE=1 for the MCP server).',
+            'still in the OS keyring. Run once from a session where the keyring is writable. For headless use, ' +
+            'import them once from a desktop session with `sn-credstore import --from keyring` and run with ' +
+            'sn-credstore (nex --cred-store, or SN_CRED_STORE_ENABLE=1 for the MCP server). Switching now-sdk to ' +
+            'SN_SDK_KEY_SOURCE=env does not help here: with an env key it no longer reads the older keyring copy.',
     },
     {
         pattern: /is not set, but encrypted credentials exist at|Could not decrypt the stored credentials at .* with SN_SDK_ENCRYPTION_KEY/,
@@ -104,10 +129,16 @@ const SDK_FAILURES: ReadonlyArray<{
             'and with "env", SN_SDK_ENCRYPTION_KEY must be the base64-encoded 32-byte key the credentials were written with.',
     },
     {
-        pattern: /Stored credentials were written in format version \d+/,
+        pattern: /Stored credentials were written in format version (.*?), but this version of now-sdk only supports up to version (\d+)\./,
         code: 'NEX_AUTH_STORE_UNAVAILABLE',
-        remediation: () => `${SDK_STORE} was written by a newer now-sdk than the one bundled here. Upgrade this tool. ` +
-            'The stored credentials were not modified.',
+        // The SDK reports any version it cannot read this way, including a missing or
+        // invalid one (NaN, 0). Only a higher version is a newer now-sdk's; the value
+        // itself is file content, so it is never repeated.
+        remediation: (_alias, [, found, supported]) => /^\d+$/.test(found) && Number(found) > Number(supported)
+            ? `${SDK_STORE} was written by a newer now-sdk than the one bundled here. Upgrade this tool. ` +
+              'The stored credentials were not modified.'
+            : `${SDK_STORE} has no valid format version, so the file is most likely damaged. The lookup left it ` +
+              'unchanged; do not delete it before checking whether another now-sdk or tool on this host still reads it.',
     },
 ];
 
@@ -131,10 +162,11 @@ function classifyLookupFailure(alias: string, error: unknown): SessionAuthError 
         if (CREDSTORE_UNAVAILABLE.has(typed.code)) return new SessionAuthError('NEX_AUTH_STORE_UNAVAILABLE', `${label}: ${typed.remediation}`);
     }
     const message = error instanceof Error ? error.message : '';
-    const known = SDK_FAILURES.find(failure => failure.pattern.test(message));
-    if (known) {
+    for (const known of SDK_FAILURES) {
+        const match = known.pattern.exec(message);
+        if (match === null) continue;
         // The not-found text names the alias itself; the others need the label.
-        const remediation = known.remediation(alias);
+        const remediation = known.remediation(alias, match);
         return new SessionAuthError(known.code, known.code === 'NEX_AUTH_ALIAS_NOT_FOUND' ? remediation : `${label}: ${remediation}`);
     }
     return new SessionAuthError('NEX_AUTH_TEMPORARY', `Credential lookup or renewal failed for alias ${JSON.stringify(alias)}. Check the backend and instance connectivity, then retry.`);

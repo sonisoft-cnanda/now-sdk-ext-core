@@ -92,8 +92,19 @@ async function failureFor(error: unknown, alias = 'fixture'): Promise<{code: str
     throw new Error('expected the lookup to fail');
 }
 
+/** sn-credstore 1.6+ marks the process whose SDK storage its shim owns. */
+const CREDSTORE_ACTIVE = Symbol.for('@sonisoft/sn-credstore.active');
+type Owner = 'sdk' | 'sn-credstore' | 'inherited marker';
+function runAs(owner: Owner): void {
+    const marks = globalThis as Record<symbol, unknown>;
+    delete marks[CREDSTORE_ACTIVE];
+    delete process.env.NOW_SDK_KEYCHAIN_PATCHED;
+    if (owner !== 'sdk') process.env.NOW_SDK_KEYCHAIN_PATCHED = '1';
+    if (owner === 'sn-credstore') marks[CREDSTORE_ACTIVE] = true;
+}
+
 describe('SDK 4.14 credential-store failures', () => {
-    afterEach(() => { delete process.env.NOW_SDK_KEYCHAIN_PATCHED; });
+    afterEach(() => runAs('sdk'));
 
     it('reports a missing alias as not found, not as a temporary failure', async () => {
         const failure = await failureFor(new Error(SDK_MESSAGES.aliasMissing));
@@ -108,24 +119,35 @@ describe('SDK 4.14 credential-store failures', () => {
     });
 
     it('points a missing alias at sn-credstore when its shim owns storage', async () => {
-        process.env.NOW_SDK_KEYCHAIN_PATCHED = '1';
+        runAs('sn-credstore');
         const failure = await failureFor(new Error(SDK_MESSAGES.aliasMissing));
         expect(failure.code).toBe('NEX_AUTH_ALIAS_NOT_FOUND');
+        expect(failure.remediation).toContain('sn-credstore store this process uses');
         expect(failure.remediation).toContain('sn-credstore import --from now-sdk');
+        expect(failure.remediation).not.toContain('now-sdk auth --add');
+    });
+
+    it('does not trust a shim marker inherited from a parent process', async () => {
+        // A shimmed parent can launch a child that runs the SDK natively.
+        runAs('inherited marker');
+        const failure = await failureFor(new Error(SDK_MESSAGES.aliasMissing));
+        expect(failure.code).toBe('NEX_AUTH_ALIAS_NOT_FOUND');
+        expect(failure.remediation).toContain('cannot confirm that sn-credstore owns');
+        expect(failure.remediation).toContain('sn-credstore list');
+        expect(failure.remediation).toContain('now-sdk auth --add <instance> --alias fixture');
     });
 
     it('never puts an alias a shell would split or expand, or the CLI read as an option, into a command', async () => {
         for (const alias of ['qa west', 'x;rm -rf ~', '$(id)', 'a`b`', '--help', '-a1']) {
-            for (const patched of [false, true]) {
-                if (patched) process.env.NOW_SDK_KEYCHAIN_PATCHED = '1';
-                else delete process.env.NOW_SDK_KEYCHAIN_PATCHED;
+            for (const owner of ['sdk', 'sn-credstore', 'inherited marker'] as const) {
+                runAs(owner);
                 const failure = await failureFor(new Error(SDK_MESSAGES.aliasMissing.replace('fixture', alias)), alias);
                 expect(failure.code).toBe('NEX_AUTH_ALIAS_NOT_FOUND');
                 expect(failure.remediation).toContain('--alias <alias>`');
-                // Named once, quoted, as a description; nowhere else in any form.
-                const [before, ...after] = failure.remediation.split(JSON.stringify(alias));
-                expect(after).toHaveLength(1);
-                expect(before + after.join('')).not.toContain(alias);
+                // Named once, JSON-quoted, in the opening description; nowhere after it.
+                const description = `No stored credentials for alias ${JSON.stringify(alias)} in the `;
+                expect(failure.remediation.startsWith(description)).toBe(true);
+                expect(failure.remediation.slice(description.length)).not.toContain(alias);
             }
         }
     });
@@ -136,6 +158,21 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation).toContain('moved nothing');
         expect(failure.remediation).toContain('sn-credstore import --from keyring');
         expect(failure.remediation).not.toContain('could not be read');
+        // With an env key now-sdk never reads the keyring copy, so the alias would look missing.
+        expect(failure.remediation).not.toMatch(/\bset SN_SDK_KEY_SOURCE=env/i);
+        expect(failure.remediation).toContain('SN_SDK_KEY_SOURCE=env does not help here');
+    });
+
+    it('calls only a higher format version newer; any other unreadable version is damage', async () => {
+        const formatFailure = (found: string): Promise<{code: string; remediation: string}> => failureFor(new Error(
+            `Stored credentials were written in format version ${found}, but this version of now-sdk only supports up to version 1. Upgrade now-sdk to read them.`));
+        expect((await formatFailure('2')).remediation).toContain('written by a newer now-sdk');
+        for (const found of ['NaN', '0', 'undefined', '-1', '1.5']) {
+            const failure = await formatFailure(found);
+            expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
+            expect(failure.remediation).toContain('most likely damaged');
+            expect(failure.remediation).not.toContain('Upgrade');
+        }
     });
 
     it.each(Object.entries(SDK_MESSAGES).filter(([name]) => name !== 'aliasMissing'))(
@@ -190,7 +227,8 @@ describe('SDK 4.14 credential-store failures', () => {
             '} must be a base64-encoded 32-byte key.`',
             '`No encryption key found in ${exports.KEY_ENV_VAR}. `',
             '`Unknown ${KEY_SOURCE_ENV_VAR} "${source}".',
-            '`Stored credentials were written in format version ${foundVersion}, but',
+            '`Stored credentials were written in format version ${foundVersion}, but this version of now-sdk `',
+            '`only supports up to version ${FORMAT_VERSION}. ',
             // The templates above interpolate these; the patterns match their values.
             "const KEY_SOURCE_ENV_VAR = 'SN_SDK_KEY_SOURCE';",
             "exports.KEY_ENV_VAR = 'SN_SDK_ENCRYPTION_KEY';",
