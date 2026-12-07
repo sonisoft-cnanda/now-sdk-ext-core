@@ -62,3 +62,106 @@ describe('SDK credential provider', () => {
         await expect(resolveSessionCredentials('fixture')).resolves.toMatchObject({type: 'basic', username: 'tester'});
     });
 });
+
+/**
+ * The SDK throws plain Errors, so these are classified by message. Each message
+ * below is what @servicenow/sdk-cli 4.14.4 throws, verbatim apart from the path;
+ * the source test at the end of this file fails if a bump rewords one.
+ */
+const SDK_STORE_PATH = '/home/synthetic/.now-sdk/credentials.enc';
+const SDK_MESSAGES = {
+    aliasMissing: 'Could not find stored credentials for alias: fixture, Please check the alias provided or save an alias using "$now-sdk auth --add <instance>" command',
+    keyUnreadable: `Stored credentials at ${SDK_STORE_PATH} could not be read. Run 'now-sdk auth --delete all' and re-authenticate to reset.`,
+    resetDeclined: `Stored credentials at ${SDK_STORE_PATH} were not reset. Re-run the command to try again, or run 'now-sdk auth --delete all' to reset them.`,
+    keyringWriteFailed: 'Could not write the credential encryption key to the OS keyring: synthetic-cause. If the OS keyring is unavailable or unreliable (e.g. a container, CI, or a Linux Secret Service backend that is not binary-safe), set SN_SDK_KEY_SOURCE=env and provide a key in SN_SDK_ENCRYPTION_KEY instead.',
+    envKeyMissing: `SN_SDK_ENCRYPTION_KEY is not set, but encrypted credentials exist at ${SDK_STORE_PATH}. Set it to the key they were encrypted with. The stored credentials were not modified.`,
+    envKeyWrong: `Could not decrypt the stored credentials at ${SDK_STORE_PATH} with SN_SDK_ENCRYPTION_KEY: the key doesn't match, or the file is corrupted. The stored credentials were not reset. Set SN_SDK_ENCRYPTION_KEY to the original key, or delete that file to start over.`,
+    envKeyMalformed: 'SN_SDK_ENCRYPTION_KEY must be a base64-encoded 32-byte key.',
+    envKeyAbsent: 'No encryption key found in SN_SDK_ENCRYPTION_KEY. Generate one and set it as SN_SDK_ENCRYPTION_KEY before running now-sdk auth.',
+    unknownSource: 'Unknown SN_SDK_KEY_SOURCE "vault". Expected one of: keyring, env.',
+    newerFormat: 'Stored credentials were written in format version 2, but this version of now-sdk only supports up to version 1. Upgrade now-sdk to read them.',
+};
+
+async function failureFor(error: unknown): Promise<{code: string; remediation: string}> {
+    lookup.mockRejectedValue(error);
+    try {
+        await resolveSessionCredentials('fixture');
+    } catch (thrown: unknown) {
+        return thrown as {code: string; remediation: string};
+    }
+    throw new Error('expected the lookup to fail');
+}
+
+describe('SDK 4.14 credential-store failures', () => {
+    afterEach(() => { delete process.env.NOW_SDK_KEYCHAIN_PATCHED; });
+
+    it('reports a missing alias as not found, not as a temporary failure', async () => {
+        const failure = await failureFor(new Error(SDK_MESSAGES.aliasMissing));
+        expect(failure.code).toBe('NEX_AUTH_ALIAS_NOT_FOUND');
+        expect(failure.remediation).toContain('now-sdk auth --add <instance> --alias fixture');
+        expect(failure.remediation).toContain('credentials.enc');
+    });
+
+    it('points a missing alias at sn-credstore when its shim owns storage', async () => {
+        process.env.NOW_SDK_KEYCHAIN_PATCHED = '1';
+        const failure = await failureFor(new Error(SDK_MESSAGES.aliasMissing));
+        expect(failure.code).toBe('NEX_AUTH_ALIAS_NOT_FOUND');
+        expect(failure.remediation).toContain('sn-credstore import --from now-sdk');
+    });
+
+    it.each(Object.entries(SDK_MESSAGES).filter(([name]) => name !== 'aliasMissing'))(
+        'reports %s as an unavailable store, without the SDK text or its delete advice',
+        async (_name, message) => {
+            const failure = await failureFor(new Error(message));
+            expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
+            // `auth --delete all` would wipe credentials the right key can still read.
+            expect(failure.remediation).not.toContain('--delete');
+            expect(failure.remediation).not.toMatch(/delete that file|start over/i);
+            expect(failure.remediation).not.toContain(SDK_STORE_PATH);
+            expect(failure.remediation).not.toContain('synthetic-cause');
+            expect(failure.remediation).not.toContain('vault');
+        },
+    );
+
+    it('tells a session without a keyring how to proceed', async () => {
+        const failure = await failureFor(new Error(SDK_MESSAGES.keyUnreadable));
+        expect(failure.remediation).toContain('intact');
+        expect(failure.remediation).toContain('SN_SDK_KEY_SOURCE=env');
+        expect(failure.remediation).toContain('sn-credstore import --from now-sdk');
+    });
+
+    it('forwards the remediation of typed sn-credstore errors, not their message', async () => {
+        const credstoreError = (code: string): Error => Object.assign(new Error('synthetic-detail'), {code, remediation: `remedy for ${code}`});
+        const unavailable = await failureFor(credstoreError('STORE_DECRYPT_FAILED'));
+        expect(unavailable).toMatchObject({code: 'NEX_AUTH_STORE_UNAVAILABLE', remediation: 'Alias "fixture": remedy for STORE_DECRYPT_FAILED'});
+        const contended = await failureFor(credstoreError('LOCK_TIMEOUT'));
+        expect(contended).toMatchObject({code: 'NEX_AUTH_TEMPORARY', remediation: 'Alias "fixture": remedy for LOCK_TIMEOUT'});
+        // An unknown code is not trusted to carry a safe remediation.
+        const unknown = await failureFor(credstoreError('SOMETHING_ELSE'));
+        expect(unknown.code).toBe('NEX_AUTH_TEMPORARY');
+        expect(unknown.remediation).not.toContain('remedy');
+    });
+
+    it('still matches the messages the installed SDK throws', async () => {
+        const {readFile} = await import('node:fs/promises');
+        const {dirname, join} = await import('node:path');
+        const {createRequire} = await import('node:module');
+        const auth = dirname(createRequire(join(process.cwd(), 'package.json')).resolve('@servicenow/sdk-cli/dist/auth/index.js'));
+        const source = (await Promise.all(['index.js', 'credential-store/index.js', 'credential-store/key-provider.js', 'credential-store/file-store.js']
+            .map(file => readFile(join(auth, file), 'utf8')))).join('\n');
+        for (const fragment of [
+            'Could not find stored credentials for alias: ',
+            '`Stored credentials at ${(0, file_store_1.credentialsFilePath)()} could not be read. `',
+            '`Stored credentials at ${(0, file_store_1.credentialsFilePath)()} were not reset. `',
+            '`Could not write the credential encryption key to the OS keyring: ',
+            '} is not set, but encrypted credentials exist at ',
+            '`Could not decrypt the stored credentials at ${(0, file_store_1.credentialsFilePath)()} with ${key_provider_1.KEY_ENV_VAR}: `',
+            '} must be a base64-encoded 32-byte key.`',
+            '`No encryption key found in ${exports.KEY_ENV_VAR}. `',
+            '`Unknown ${KEY_SOURCE_ENV_VAR} "${source}".',
+            '`Stored credentials were written in format version ${foundVersion}, but',
+        ]) {
+            expect(source).toContain(fragment);
+        }
+    });
+});
