@@ -79,6 +79,7 @@ const SDK_MESSAGES = {
     envKeyMalformed: 'SN_SDK_ENCRYPTION_KEY must be a base64-encoded 32-byte key.',
     envKeyAbsent: 'No encryption key found in SN_SDK_ENCRYPTION_KEY. Generate one and set it as SN_SDK_ENCRYPTION_KEY before running now-sdk auth.',
     unknownSource: 'Unknown SN_SDK_KEY_SOURCE "vault". Expected one of: keyring, env.',
+    preAuthenticated: 'Pre-authenticated sessions do not expose raw credentials. Use credentialProvider instead.',
     newerFormat: 'Stored credentials were written in format version 2, but this version of now-sdk only supports up to version 1. Upgrade now-sdk to read them.',
 };
 
@@ -216,7 +217,13 @@ describe('SDK 4.14 credential-store failures', () => {
         }
     });
 
-    it.each(Object.entries(SDK_MESSAGES).filter(([name]) => name !== 'aliasMissing'))(
+    it('reports a pre-authenticated session override as a configuration error, not a retry', async () => {
+        const failure = await failureFor(new Error(SDK_MESSAGES.preAuthenticated));
+        expect(failure.code).toBe('NEX_AUTH_INVALID');
+        expect(failure.remediation).toContain('Unset those variables');
+    });
+
+    it.each(Object.entries(SDK_MESSAGES).filter(([name]) => name !== 'aliasMissing' && name !== 'preAuthenticated'))(
         'reports %s as an unavailable store, without the SDK text or its delete advice',
         async (_name, message) => {
             const failure = await failureFor(new Error(message));
@@ -268,6 +275,7 @@ describe('SDK 4.14 credential-store failures', () => {
             '} must be a base64-encoded 32-byte key.`',
             '`No encryption key found in ${exports.KEY_ENV_VAR}. `',
             '`Unknown ${KEY_SOURCE_ENV_VAR} "${source}".',
+            "'Pre-authenticated sessions do not expose raw credentials. Use credentialProvider instead.'",
             '`Stored credentials were written in format version ${foundVersion}, but this version of now-sdk `',
             '`only supports up to version ${FORMAT_VERSION}. ',
             // The templates above interpolate these; the patterns match their values.

@@ -26,7 +26,8 @@ async function main(): Promise<void> {
 
     let credential: Awaited<ReturnType<typeof getCredentials>>;
     try {
-        // getCredentials directly, so SDK session-token overrides keep working here.
+        // getCredentials directly, so the SDK's CI-install credentials (SN_SDK_NODE_ENV)
+        // keep working here; resolveSessionCredentials refuses every SDK override.
         credential = await getCredentials(alias);
     } catch (error: unknown) {
         // Never the SDK's own text: it can advise `now-sdk auth --delete all` for

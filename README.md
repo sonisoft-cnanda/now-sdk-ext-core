@@ -84,11 +84,12 @@ now-sdk auth --add https://dev12345.service-now.com --alias dev --type oauth
 ### Basic Connection
 
 ```typescript
-import { ServiceNowInstance } from '@sonisoft/now-sdk-ext-core';
-import { getCredentials } from '@servicenow/sdk-cli/dist/auth/index.js';
+import { ServiceNowInstance, resolveSessionCredentials } from '@sonisoft/now-sdk-ext-core';
 
-// Get credentials from ServiceNow CLI
-const credential = await getCredentials('your-instance-alias');
+// Credentials stored by now-sdk (or sn-credstore). A failure is a SessionAuthError
+// whose code and remediation are safe to show; do not print the SDK's own error
+// text, which can advise `now-sdk auth --delete all`.
+const credential = await resolveSessionCredentials('your-instance-alias');
 
 // Create instance connection
 const instance = new ServiceNowInstance({

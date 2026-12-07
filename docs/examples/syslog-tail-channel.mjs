@@ -16,8 +16,7 @@
  *   3. Poll interval in ms (default: 1000)
  */
 
-import { SyslogReader, ServiceNowInstance } from '../../dist/index.js';
-import { getCredentials } from '@servicenow/sdk-cli/dist/auth/index.js';
+import { SyslogReader, ServiceNowInstance, resolveSessionCredentials } from '../../dist/index.js';
 
 // Parse command line arguments
 const [,, instanceAlias, outputFile, pollInterval] = process.argv;
@@ -39,7 +38,7 @@ async function main() {
         
         // Get credentials
         console.log(`🔌 Connecting to: ${instanceAlias}...`);
-        const credential = await getCredentials(instanceAlias);
+        const credential = await resolveSessionCredentials(instanceAlias);
         
         if (!credential) {
             console.error(`❌ No credentials found for: ${instanceAlias}`);

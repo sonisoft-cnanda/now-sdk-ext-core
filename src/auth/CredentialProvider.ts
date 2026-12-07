@@ -59,7 +59,7 @@ const aliasArg = (alias: string): string => /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.tes
  */
 const SDK_FAILURES: ReadonlyArray<{
     pattern: RegExp;
-    code: 'NEX_AUTH_ALIAS_NOT_FOUND' | 'NEX_AUTH_STORE_UNAVAILABLE';
+    code: 'NEX_AUTH_ALIAS_NOT_FOUND' | 'NEX_AUTH_STORE_UNAVAILABLE' | 'NEX_AUTH_INVALID';
     remediation: (alias: string, match: RegExpExecArray) => string;
 }> = [
     {
@@ -68,8 +68,8 @@ const SDK_FAILURES: ReadonlyArray<{
         remediation: alias => {
             const missing = `No stored credentials for alias ${JSON.stringify(alias)} in the`;
             const credstore = 'Check with `sn-credstore list`; import aliases added with now-sdk via ' +
-                '`sn-credstore import --from now-sdk` (now-sdk 4.14+) or `--from keyring` (4.13 and older), or add it ' +
-                `with \`now-sdk-x auth --add <instance> --alias ${aliasArg(alias)}\`.`;
+                `\`sn-credstore import --from now-sdk\` when ${SDK_STORE} exists, otherwise \`--from keyring\`, or add ` +
+                `it with \`now-sdk-x auth --add <instance> --alias ${aliasArg(alias)}\`.`;
             switch (storageOwner()) {
             case 'sn-credstore':
                 return `${missing} sn-credstore store this process uses. ${credstore}`;
@@ -87,6 +87,15 @@ const SDK_FAILURES: ReadonlyArray<{
                     'added later by now-sdk 4.13 or older is not visible here: add it again with now-sdk 4.14 or newer.';
             }
         },
+    },
+    {
+        // SN_SDK_INSTANCE_URL with a session or bearer token: the SDK refuses to hand
+        // raw credentials to a caller. A configuration error; retrying cannot help.
+        pattern: /Pre-authenticated sessions do not expose raw credentials/,
+        code: 'NEX_AUTH_INVALID',
+        remediation: () => 'A pre-authenticated now-sdk session (SN_SDK_INSTANCE_URL with SN_SDK_SESSION_TOKEN or ' +
+            'SN_SDK_SESSION_BEARER_TOKEN) is set, and it does not expose credentials to this caller. Unset those ' +
+            'variables to use the stored alias.',
     },
     {
         // Key unavailable in a non-interactive session (credential-store read/write),
