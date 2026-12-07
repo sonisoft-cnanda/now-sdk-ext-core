@@ -205,7 +205,7 @@ function exportedNames(): string[] {
     it('exports browser sessions and alias-bound credential renewal', () => {
         const names = exportedNames();
         for (const name of ['createBrowserSession', 'BrowserSession', 'CredentialProvider',
-            'resolveSessionCredentials', 'SessionAuthError', 'injectBrowserSessionCdp',
+            'resolveSessionCredentials', 'classifyCredentialLookupFailure', 'SessionAuthError', 'injectBrowserSessionCdp',
             'DesktopBrowserError', 'isDesktopBrowserError']) expect(names).toContain(name);
     });
 

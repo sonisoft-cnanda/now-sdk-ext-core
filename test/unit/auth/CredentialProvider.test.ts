@@ -84,6 +84,7 @@ const SDK_MESSAGES = {
     ciBasicIncomplete: 'CI basic auth is missing required environment variables: SN_SDK_USER, SN_SDK_USER_PWD',
     ciOAuthIncomplete: 'CI OAuth client_credentials is missing required environment variables: SN_SDK_OAUTH_CLIENT_SECRET',
     ciAuthType: 'Unsupported value for SN_SDK_AUTH_TYPE: "synthetic-misplaced-secret". Expected "basic" or "oauth".',
+    ciClientRejected: 'OAuth client_credentials token request failed: 401 Unauthorized — {"error":"invalid_client","synthetic-body":"x"}',
     newerFormat: 'Stored credentials were written in format version 2, but this version of now-sdk only supports up to version 1. Upgrade now-sdk to read them.',
 };
 
@@ -239,7 +240,17 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation).not.toContain('synthetic-misplaced-secret');
     });
 
-    it.each(Object.entries(SDK_MESSAGES).filter(([name]) => !['aliasMissing', 'preAuthenticated', 'sessionIncomplete', 'ciBasicIncomplete', 'ciOAuthIncomplete', 'ciAuthType'].includes(name)))(
+    it('reports a rejected CI-install OAuth client as a configuration error, without the response body', async () => {
+        const failure = await failureFor(new Error(SDK_MESSAGES.ciClientRejected));
+        expect(failure.code).toBe('NEX_AUTH_INVALID');
+        expect(failure.remediation).toContain('rejected the CI-install OAuth client credentials');
+        expect(failure.remediation).not.toMatch(/synthetic-body|invalid_client/);
+        // An instance outage is still worth retrying.
+        const outage = await failureFor(new Error('OAuth client_credentials token request failed: 503 Service Unavailable — synthetic'));
+        expect(outage.code).toBe('NEX_AUTH_TEMPORARY');
+    });
+
+    it.each(Object.entries(SDK_MESSAGES).filter(([name]) => !['aliasMissing', 'preAuthenticated', 'sessionIncomplete', 'ciBasicIncomplete', 'ciOAuthIncomplete', 'ciAuthType', 'ciClientRejected'].includes(name)))(
         'reports %s as an unavailable store, without the SDK text or its delete advice',
         async (_name, message) => {
             const failure = await failureFor(new Error(message));
@@ -279,7 +290,7 @@ describe('SDK 4.14 credential-store failures', () => {
         const {dirname, join} = await import('node:path');
         const {createRequire} = await import('node:module');
         const auth = dirname(createRequire(join(process.cwd(), 'package.json')).resolve('@servicenow/sdk-cli/dist/auth/index.js'));
-        const source = (await Promise.all(['index.js', 'credential-store/index.js', 'credential-store/key-provider.js', 'credential-store/file-store.js']
+        const source = (await Promise.all(['index.js', 'credential-store/index.js', 'credential-store/key-provider.js', 'credential-store/file-store.js', 'OAuth/ClientCredentials.js']
             .map(file => readFile(join(auth, file), 'utf8')))).join('\n');
         for (const fragment of [
             'Could not find stored credentials for alias: ',
@@ -296,6 +307,7 @@ describe('SDK 4.14 credential-store failures', () => {
             "`CI basic auth is missing required environment variables: ${missing.join(', ')}`",
             "`CI OAuth client_credentials is missing required environment variables: ${missing.join(', ')}`",
             "`Unsupported value for SN_SDK_AUTH_TYPE: ",
+            '`OAuth client_credentials token request failed: ${response.status} ${response.statusText} — ${preview}`',
             // CI_VARIABLES must cover every name these errors can list.
             "['SN_SDK_INSTANCE_URL', 'SN_SDK_USER', 'SN_SDK_USER_PWD']",
             "['SN_SDK_INSTANCE_URL', 'SN_SDK_OAUTH_CLIENT_ID', 'SN_SDK_OAUTH_CLIENT_SECRET']",

@@ -116,6 +116,17 @@ const SDK_FAILURES: ReadonlyArray<{
         },
     },
     {
+        // The instance refused the CI-install OAuth client (a 400/401 from the token
+        // endpoint): retrying sends the same rejected secret. The SDK's message ends
+        // with a preview of the response body, which is never repeated. A 5xx stays
+        // a retryable failure.
+        pattern: /OAuth client_credentials token request failed: 40[01]\b/,
+        code: 'NEX_AUTH_INVALID',
+        remediation: () => 'The instance rejected the CI-install OAuth client credentials (SN_SDK_OAUTH_CLIENT_ID and ' +
+            'SN_SDK_OAUTH_CLIENT_SECRET, with SN_SDK_NODE_ENV=SN_SDK_CI_INSTALL). Check both and that the OAuth ' +
+            'application on the instance is active, or unset SN_SDK_NODE_ENV to use the stored alias.',
+    },
+    {
         // Key unavailable in a non-interactive session (credential-store read/write),
         // or the reset prompt declined in an interactive one.
         pattern: /Stored credentials at .* (?:could not be read|were not reset)/,
