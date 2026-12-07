@@ -11,8 +11,10 @@ export class SessionAuthError extends Error {
              */
             'NEX_AUTH_ALIAS_NOT_FOUND' |
             /**
-             * The credential store cannot be read or written here. The lookup did not
-             * modify it; whether its contents are sound is not known.
+             * The credential store cannot be read or written here. The lookup does not
+             * set out to modify it, but sn-credstore may first have completed an update
+             * left pending by an interrupted process. Whether the contents are sound is
+             * not known.
              */
             'NEX_AUTH_STORE_UNAVAILABLE',
         public readonly remediation: string,

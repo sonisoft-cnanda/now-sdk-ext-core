@@ -887,7 +887,7 @@ try {
 
 ## 📦 Dependencies
 
-- `@servicenow/sdk` 4.12.0 / `@servicenow/sdk-cli` 4.12.0 / `@servicenow/sdk-core` 4.12.0 - ServiceNow SDK and CLI tools
+- `@servicenow/sdk` 4.14.4 / `@servicenow/sdk-cli` 4.14.4 / `@servicenow/sdk-core` 4.14.4 - ServiceNow SDK and CLI tools
 - `@servicenow/sdk-cli-core` 3.0.3 - separately versioned HTTP/session compatibility layer
 - `axios` - HTTP client
 - `cometd` / `cometd-nodejs-client` - WebSocket support for AMB
@@ -1009,8 +1009,13 @@ When upgrading a shared store, stop all clients first, upgrade every client
 The new lock protocol cannot safely run alongside older clients.
 
 sn-credstore also refuses `@servicenow/sdk-cli` versions it has not reviewed, including
-the copy behind a globally installed `now-sdk`. ServiceNow SDK 4.13.x needs sn-credstore
-1.4.0 or later, which this package requires.
+the copy behind a globally installed `now-sdk`. ServiceNow SDK 4.14.x, which keeps
+credentials in `~/.now-sdk/credentials.enc` rather than the OS keyring, needs
+sn-credstore 1.6.0 or later, which this package requires. To move credentials into
+sn-credstore, import from the store your newest `now-sdk` uses:
+`sn-credstore import --from now-sdk` once any now-sdk 4.14 or newer has run on the
+host (it stops updating the keyring copy), `--from keyring` only if every now-sdk
+there is 4.13 or older.
 
 Long-running embedders can supply a `credentialProvider` in
 `ServiceNowSettingsInstance`:

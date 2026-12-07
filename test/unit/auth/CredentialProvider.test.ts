@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, jest} from '@jest/globals';
+import {afterEach, beforeEach, describe, expect, it, jest} from '@jest/globals';
 
 const lookup = jest.fn<() => Promise<unknown>>();
 jest.unstable_mockModule('@servicenow/sdk-cli/dist/auth/index.js', () => ({getCredentials: lookup}));
@@ -104,6 +104,9 @@ function runAs(owner: Owner): void {
 }
 
 describe('SDK 4.14 credential-store failures', () => {
+    // Before each test too: a marker inherited from the shell running Jest must not
+    // turn the native-store tests into ownership-unknown ones.
+    beforeEach(() => runAs('sdk'));
     afterEach(() => runAs('sdk'));
 
     it('reports a missing alias as not found, not as a temporary failure', async () => {
@@ -135,6 +138,20 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation).toContain('cannot confirm that sn-credstore owns');
         expect(failure.remediation).toContain('sn-credstore list');
         expect(failure.remediation).toContain('now-sdk auth --add <instance> --alias fixture');
+        // Natively, a locked legacy keyring still reads as a missing alias.
+        expect(failure.remediation).toContain('cannot unlock the OS keyring');
+    });
+
+    it('reports a credential directory it cannot write as an unavailable store, without its path', async () => {
+        const denied = Object.assign(new Error(`EROFS: read-only file system, open '${SDK_STORE_PATH}.tmp'`),
+            {code: 'EROFS', syscall: 'open', path: `${SDK_STORE_PATH}.tmp`});
+        const failure = await failureFor(denied);
+        expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
+        expect(failure.remediation).toContain('could not be read or written here');
+        expect(failure.remediation).not.toContain(SDK_STORE_PATH);
+        // A socket error sharing the code is not a store failure.
+        const socket = Object.assign(new Error('connect EACCES 127.0.0.1:443'), {code: 'EACCES', syscall: 'connect'});
+        expect((await failureFor(socket)).code).toBe('NEX_AUTH_TEMPORARY');
     });
 
     it('never puts an alias a shell would split or expand, or the CLI read as an option, into a command', async () => {
@@ -161,6 +178,20 @@ describe('SDK 4.14 credential-store failures', () => {
         // With an env key now-sdk never reads the keyring copy, so the alias would look missing.
         expect(failure.remediation).not.toMatch(/\bset SN_SDK_KEY_SOURCE=env/i);
         expect(failure.remediation).toContain('SN_SDK_KEY_SOURCE=env does not help here');
+    });
+
+    it('classifies the format-version errors the installed SDK actually constructs', async () => {
+        const {join} = await import('node:path');
+        const {createRequire} = await import('node:module');
+        const sdkRequire = createRequire(join(process.cwd(), 'package.json'));
+        const {UnsupportedFormatVersionError} = sdkRequire('@servicenow/sdk-cli/dist/auth/credential-store/file-store.js') as
+            {UnsupportedFormatVersionError: new (found: unknown) => Error};
+        expect((await failureFor(new UnsupportedFormatVersionError(2))).remediation).toContain('written by a newer now-sdk');
+        for (const found of [Number.NaN, 0, undefined]) {
+            const failure = await failureFor(new UnsupportedFormatVersionError(found));
+            expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
+            expect(failure.remediation).toContain('most likely damaged');
+        }
     });
 
     it('calls only a higher format version newer; any other unreadable version is damage', async () => {

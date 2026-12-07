@@ -33,6 +33,10 @@ function storageOwner(): 'sn-credstore' | 'sdk' | 'unknown' {
 
 /** Where the SDK 4.14+ keeps its credentials when sn-credstore is not in use. */
 const SDK_STORE = '~/.now-sdk/credentials.enc (or SN_SDK_CREDENTIALS_DIR)';
+/** The SDK's legacy keyring read swallows a locked-keyring error and reports the store empty. */
+const LOCKED_LEGACY_KEYRING = 'If the alias was stored by now-sdk 4.13 or older and this session cannot unlock ' +
+    'the OS keyring (SSH, systemd, CI, a locked wallet), the SDK reports it as missing: run from a session where the ' +
+    'keyring unlocks.';
 const HEADLESS_HINT = 'For headless use, import the credentials once from a desktop session with ' +
     '`sn-credstore import --from now-sdk` and run with sn-credstore (nex --cred-store, or SN_CRED_STORE_ENABLE=1 for the MCP server).';
 
@@ -73,14 +77,11 @@ const SDK_FAILURES: ReadonlyArray<{
                 return `${missing} credential store this process reads. ${CREDSTORE_ACTIVE_ENV_VAR} is set, but this ` +
                     'process cannot confirm that sn-credstore owns its credential storage; the variable may be inherited ' +
                     'from a parent that ran with it. If this process runs with sn-credstore (nex --cred-store, or ' +
-                    `SN_CRED_STORE_ENABLE=1): ${credstore} Otherwise the SDK's own store was read: add it with ` +
-                    `\`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`.`;
+                    `SN_CRED_STORE_ENABLE=1): ${credstore} Otherwise the SDK's own store was read. ` +
+                    `${LOCKED_LEGACY_KEYRING} If not, add it with \`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`.`;
             default:
-                // Ambiguous without the shim: the SDK's legacy keyring read swallows a
-                // locked-keyring error and reports the store empty, exactly like a missing alias.
-                return `${missing} SDK credential store. If the alias was ` +
-                    'stored by now-sdk 4.13 or older and this session cannot unlock the OS keyring (SSH, systemd, CI, a ' +
-                    'locked wallet), the SDK reports it as missing: run from a session where the keyring unlocks. ' +
+                // Ambiguous without the shim: a locked legacy keyring looks exactly like a missing alias.
+                return `${missing} SDK credential store. ${LOCKED_LEGACY_KEYRING} ` +
                     `Otherwise add it with \`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`. now-sdk 4.14+ ` +
                     `keeps credentials in ${SDK_STORE} and stops reading the OS keyring once that file exists, so an alias ` +
                     'added later by now-sdk 4.13 or older is not visible here: add it again with now-sdk 4.14 or newer.';
@@ -142,6 +143,21 @@ const SDK_FAILURES: ReadonlyArray<{
     },
 ];
 
+/**
+ * A file-system error from reading or writing a credential file: a directory this
+ * process cannot write, a read-only mount, a full disk. The SDK raises these raw,
+ * for example while migrating to credentials.enc or saving a rotated token.
+ * Matched on the syscall too, so a socket error that shares a code is not one.
+ */
+const FS_STORE_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT']);
+const FS_SYSCALLS = new Set(['open', 'read', 'write', 'rename', 'mkdir', 'mkdtemp', 'chmod', 'fchmod', 'unlink',
+    'rmdir', 'stat', 'lstat', 'access', 'fsync', 'copyfile', 'utime']);
+function fileSystemFailure(error: unknown): boolean {
+    const value = error as { code?: unknown; syscall?: unknown } | undefined;
+    return typeof value?.code === 'string' && FS_STORE_CODES.has(value.code) &&
+        typeof value.syscall === 'string' && FS_SYSCALLS.has(value.syscall);
+}
+
 /** sn-credstore errors carry a typed code and a remediation written for the operator. */
 const CREDSTORE_TRANSIENT = new Set(['LOCK_TIMEOUT', 'CREDENTIAL_CONFLICT']);
 const CREDSTORE_UNAVAILABLE = new Set(['STORE_UNAVAILABLE', 'STORE_DECRYPT_FAILED', 'STORE_CORRUPT',
@@ -160,6 +176,13 @@ function classifyLookupFailure(alias: string, error: unknown): SessionAuthError 
     if (typeof typed?.code === 'string' && typeof typed.remediation === 'string') {
         if (CREDSTORE_TRANSIENT.has(typed.code)) return new SessionAuthError('NEX_AUTH_TEMPORARY', `${label}: ${typed.remediation}`);
         if (CREDSTORE_UNAVAILABLE.has(typed.code)) return new SessionAuthError('NEX_AUTH_STORE_UNAVAILABLE', `${label}: ${typed.remediation}`);
+    }
+    if (fileSystemFailure(error)) {
+        // The path and message are not repeated: they can name another user's directory.
+        return new SessionAuthError('NEX_AUTH_STORE_UNAVAILABLE', `${label}: the credential store could not be read ` +
+            'or written here (a file-system permission, read-only or full-disk error). Check that its directory is ' +
+            `writable by this process: ${SDK_STORE} for now-sdk's own store, or sn-credstore's store path when it is ` +
+            'in use (`sn-credstore doctor`). Use a private directory: now-sdk restricts the one it writes to its owner.');
     }
     const message = error instanceof Error ? error.message : '';
     for (const known of SDK_FAILURES) {
