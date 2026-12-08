@@ -154,6 +154,6 @@
     "node": ">=26.0.0"
   },
   "optionalDependencies": {
-    "@sonisoft/sn-credstore": "^1.4.0"
+    "@sonisoft/sn-credstore": "^1.6.0"
   }
 }
