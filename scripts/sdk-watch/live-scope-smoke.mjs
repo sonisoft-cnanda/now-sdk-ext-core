@@ -25,8 +25,9 @@ if (mode === 'opt-in') {
     const shim = await core.initCredentialStore();
     assert.equal(shim.active, true, `credential store not active (${shim.reason ?? 'unknown'})`);
 }
-const { getCredentials } = await import('@servicenow/sdk-cli/dist/auth/index.js');
-const instance = new core.ServiceNowInstance({ alias, credential: await getCredentials(alias) });
+// Through core: a failure reports its code and remediation, never the SDK's own
+// text, which can advise `now-sdk auth --delete all` or quote a key setting.
+const instance = new core.ServiceNowInstance({ alias, credential: await core.resolveSessionCredentials(alias) });
 const marker = `SDK_QA_${Date.now()}`;
 const script = `gs.info('${marker}=' + gs.getCurrentScopeName());`;
 

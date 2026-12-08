@@ -84,11 +84,12 @@ now-sdk auth --add https://dev12345.service-now.com --alias dev --type oauth
 ### Basic Connection
 
 ```typescript
-import { ServiceNowInstance } from '@sonisoft/now-sdk-ext-core';
-import { getCredentials } from '@servicenow/sdk-cli/dist/auth/index.js';
+import { ServiceNowInstance, resolveSessionCredentials } from '@sonisoft/now-sdk-ext-core';
 
-// Get credentials from ServiceNow CLI
-const credential = await getCredentials('your-instance-alias');
+// Credentials stored by now-sdk (or sn-credstore). A failure is a SessionAuthError
+// whose code and remediation are safe to show; do not print the SDK's own error
+// text, which can advise `now-sdk auth --delete all`.
+const credential = await resolveSessionCredentials('your-instance-alias');
 
 // Create instance connection
 const instance = new ServiceNowInstance({
@@ -887,7 +888,7 @@ try {
 
 ## 📦 Dependencies
 
-- `@servicenow/sdk` 4.12.0 / `@servicenow/sdk-cli` 4.12.0 / `@servicenow/sdk-core` 4.12.0 - ServiceNow SDK and CLI tools
+- `@servicenow/sdk` 4.14.4 / `@servicenow/sdk-cli` 4.14.4 / `@servicenow/sdk-core` 4.14.4 - ServiceNow SDK and CLI tools
 - `@servicenow/sdk-cli-core` 3.0.3 - separately versioned HTTP/session compatibility layer
 - `axios` - HTTP client
 - `cometd` / `cometd-nodejs-client` - WebSocket support for AMB
@@ -1009,8 +1010,13 @@ When upgrading a shared store, stop all clients first, upgrade every client
 The new lock protocol cannot safely run alongside older clients.
 
 sn-credstore also refuses `@servicenow/sdk-cli` versions it has not reviewed, including
-the copy behind a globally installed `now-sdk`. ServiceNow SDK 4.13.x needs sn-credstore
-1.4.0 or later, which this package requires.
+the copy behind a globally installed `now-sdk`. ServiceNow SDK 4.14.x, which keeps
+credentials in `~/.now-sdk/credentials.enc` rather than the OS keyring, needs
+sn-credstore 1.6.0 or later. To move credentials into sn-credstore, import from the
+store that is current: `sn-credstore import --from now-sdk` when `credentials.enc`
+exists (a now-sdk 4.14+ has migrated the credentials there and stopped updating the
+keyring copy), otherwise `--from keyring`. `--from keyring` refuses a stale copy by
+itself.
 
 Long-running embedders can supply a `credentialProvider` in
 `ServiceNowSettingsInstance`:

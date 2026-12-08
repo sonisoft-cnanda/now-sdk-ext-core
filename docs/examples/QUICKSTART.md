@@ -62,11 +62,10 @@ node docs/examples/syslog-tail-cli.js --instance your-instance --level error
 Create a file `syslog-tail.mjs`:
 
 ```javascript
-import { SyslogReader, ServiceNowInstance } from '@sonisoft/now-sdk-ext-core';
-import { getCredentials } from "@servicenow/sdk-cli/dist/auth/index.js";
+import { SyslogReader, ServiceNowInstance, resolveSessionCredentials } from '@sonisoft/now-sdk-ext-core';
 
 const instanceAlias = process.argv[2] || 'your-instance';
-const credential = await getCredentials(instanceAlias);
+const credential = await resolveSessionCredentials(instanceAlias);
 
 const instance = new ServiceNowInstance({
     alias: instanceAlias,
@@ -146,12 +145,11 @@ If you want to create your own script without the TypeScript complexity, use thi
 **my-tail.mjs:**
 ```javascript
 #!/usr/bin/env node
-import { SyslogReader, ServiceNowInstance } from '@sonisoft/now-sdk-ext-core';
-import { getCredentials } from "@servicenow/sdk-cli/dist/auth/index.js";
+import { SyslogReader, ServiceNowInstance, resolveSessionCredentials } from '@sonisoft/now-sdk-ext-core';
 
 async function main() {
     const instanceAlias = 'your-instance'; // Or get from args
-    const credential = await getCredentials(instanceAlias);
+    const credential = await resolveSessionCredentials(instanceAlias);
     
     const instance = new ServiceNowInstance({
         alias: instanceAlias,

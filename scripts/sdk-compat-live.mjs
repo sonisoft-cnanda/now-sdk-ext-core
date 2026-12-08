@@ -11,8 +11,9 @@ if (mode === 'opt-in') {
     const result = await core.initCredentialStore();
     assert.equal(result.active, true, `Credential backend is not active (${result.reason || 'unknown'}).`);
 }
-const {getCredentials} = await import('@servicenow/sdk-cli/dist/auth/index.js');
-const credential = await getCredentials(alias);
+// Through core: a failure reports its code and remediation, never the SDK's own
+// text, which can advise `now-sdk auth --delete all` or quote a key setting.
+const credential = await core.resolveSessionCredentials(alias);
 assert.ok(credential, 'The approved SDK credential interface returned no credential.');
 
 const instance = new core.ServiceNowInstance({alias, credential});

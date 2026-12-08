@@ -32,7 +32,7 @@ function isNotInstalled(error: unknown): boolean {
 }
 
 export interface InitCredentialStoreResult {
-    /** True once the SDK's KeyChain is reading the headless-safe store. */
+    /** True once the SDK's credential storage (KeyChain up to SDK 4.13, credential-store from 4.14) reads the headless-safe store. */
     active: boolean;
     /** Why it is not active, when it is not. */
     reason?: 'not-installed' | 'disabled';
@@ -43,12 +43,15 @@ let cached: InitCredentialStoreResult | undefined;
 /**
  * Point the ServiceNow SDK's credential storage at a headless-safe store.
  *
- * Non-interactive sessions cannot unlock the OS keyring even as the same user,
- * and `KeyChain.getPassword()` swallows that failure and returns null — so the
- * SDK reports "Default Credential has not been set" rather than a keyring error.
+ * Non-interactive sessions cannot unlock the OS keyring even as the same user.
+ * Up to SDK 4.13 `KeyChain.getPassword()` swallows that failure and returns null,
+ * so the SDK reports "Default Credential has not been set"; from 4.14 the keyring
+ * holds the key to ~/.now-sdk/credentials.enc, and the SDK fails to read the file.
+ * Supporting SDK 4.14 needs @sonisoft/sn-credstore 1.6.0 or newer; older releases
+ * refuse it (fail closed) rather than patch storage they were not reviewed against.
  *
  * Idempotent, and safe to call when @sonisoft/sn-credstore is not installed: it
- * reports `active: false` and leaves the SDK on its default keyring path. Callers
+ * reports `active: false` and leaves the SDK on its own storage. Callers
  * that require the store should check the result rather than assume success.
  *
  * Throws only when the shim IS installed and fails to apply — continuing then

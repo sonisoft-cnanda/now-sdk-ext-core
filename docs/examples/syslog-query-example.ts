@@ -5,13 +5,13 @@
  * using the SyslogReader class with encoded query strings.
  */
 
-import { SyslogReader, ServiceNowInstance, ServiceNowSettingsInstance } from '../../src';
-import { getCredentials } from "@servicenow/sdk-cli/dist/auth/index.js";
+import { SyslogReader, ServiceNowInstance, ServiceNowSettingsInstance, resolveSessionCredentials } from '../../src';
 
 async function queryExamples() {
     // Setup instance
     const instanceAlias = 'your-instance';
-    const credential = await getCredentials(instanceAlias);
+    // Safe to print on failure, unlike the SDK's own error text.
+    const credential = await resolveSessionCredentials(instanceAlias);
     
     const snSettings: ServiceNowSettingsInstance = {
         alias: instanceAlias,
