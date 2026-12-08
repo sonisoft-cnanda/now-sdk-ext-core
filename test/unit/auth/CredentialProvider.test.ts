@@ -170,6 +170,20 @@ describe('SDK 4.14 credential-store failures', () => {
         expect((await failureFor(socket)).code).toBe('NEX_AUTH_TEMPORARY');
     });
 
+    it('reports an unreadable credentials.enc behind an env key as a file-system failure, not a wrong key', async () => {
+        // now-sdk wraps the read error in its env-key decrypt message and keeps it as the cause.
+        const denied = Object.assign(new Error(`EACCES: permission denied, open '${SDK_STORE_PATH}'`),
+            {code: 'EACCES', syscall: 'open', path: SDK_STORE_PATH});
+        const wrapped = new Error(SDK_MESSAGES.envKeyWrong, {cause: denied});
+        const failure = await failureFor(wrapped);
+        expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
+        expect(failure.remediation).toContain('could not be read or written here');
+        expect(failure.remediation).not.toContain('SN_SDK_ENCRYPTION_KEY');
+        expect(failure.remediation).not.toContain(SDK_STORE_PATH);
+        // Without a file-system cause the same message is still the key advice.
+        expect((await failureFor(new Error(SDK_MESSAGES.envKeyWrong))).remediation).toContain('SN_SDK_ENCRYPTION_KEY');
+    });
+
     it('never puts an alias a shell would split or expand, or the CLI read as an option, into a command', async () => {
         for (const alias of ['qa west', 'x;rm -rf ~', '$(id)', 'a`b`', '--help', '-a1']) {
             for (const owner of ['sdk', 'sn-credstore', 'inherited marker'] as const) {

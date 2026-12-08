@@ -196,6 +196,15 @@ function fileSystemFailure(error: unknown): boolean {
         typeof value.syscall === 'string' && FS_SYSCALLS.has(value.syscall);
 }
 
+/**
+ * The failure itself or the one it wraps. With SN_SDK_KEY_SOURCE=env, now-sdk reports
+ * an unreadable credentials.enc as "Could not decrypt ... with SN_SDK_ENCRYPTION_KEY"
+ * and keeps the EACCES only as the cause; that is not a key problem.
+ */
+function fileSystemFailureOrCause(error: unknown): boolean {
+    return fileSystemFailure(error) || fileSystemFailure((error as { cause?: unknown } | undefined)?.cause);
+}
+
 /** sn-credstore errors carry a typed code and a remediation written for the operator. */
 const CREDSTORE_TRANSIENT = new Set(['LOCK_TIMEOUT', 'CREDENTIAL_CONFLICT']);
 const CREDSTORE_UNAVAILABLE = new Set(['STORE_UNAVAILABLE', 'STORE_DECRYPT_FAILED', 'STORE_CORRUPT',
@@ -215,11 +224,11 @@ function classifyLookupFailure(alias: string, error: unknown): SessionAuthError 
         if (CREDSTORE_TRANSIENT.has(typed.code)) return new SessionAuthError('NEX_AUTH_TEMPORARY', `${label}: ${typed.remediation}`);
         if (CREDSTORE_UNAVAILABLE.has(typed.code)) return new SessionAuthError('NEX_AUTH_STORE_UNAVAILABLE', `${label}: ${typed.remediation}`);
     }
-    if (fileSystemFailure(error)) {
+    if (fileSystemFailureOrCause(error)) {
         // The path and message are not repeated: they can name another user's directory.
         return new SessionAuthError('NEX_AUTH_STORE_UNAVAILABLE', `${label}: the credential store could not be read ` +
-            'or written here (a file-system permission, read-only or full-disk error). Check that its directory is ' +
-            `writable by this process: ${SDK_STORE} for now-sdk's own store, or sn-credstore's store path when it is ` +
+            'or written here (a file-system permission, read-only or full-disk error). Check that this process can ' +
+            `read and write it and its directory: ${SDK_STORE} for now-sdk's own store, or sn-credstore's store path when it is ` +
             'in use (`sn-credstore doctor`). Use a private directory: now-sdk restricts the one it writes to its owner.');
     }
     const message = error instanceof Error ? error.message : '';
