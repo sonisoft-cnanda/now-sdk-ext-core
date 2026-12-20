@@ -455,6 +455,13 @@ describe('TableProfileText', () => {
             expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('a role hidden from this user (b05947ca0a0a0aa700fdef030c6bca07), itil');
         });
 
+        it('gives each section its sys_id with --show form, and not in the brief', () => {
+            const profile = incidentProfile();
+            const sysId = profile.form!.sections[0].sysId;
+            expect(text({ show: ['form'] }, profile)).toContain(`[${sysId}]`);
+            expect(text({}, profile)).not.toContain(`[${sysId}]`);
+        });
+
         it('names a section that has a record and is on no form, apart from the sections', () => {
             const profile = incidentProfile();
             profile.form!.notOnForm = [{ sysId: 'c'.repeat(32), caption: 'Advisory Board' }];

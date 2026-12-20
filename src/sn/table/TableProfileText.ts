@@ -301,7 +301,7 @@ export class TableProfileText {
 
         if (facet.id === 'form')
             return profile.form
-                ? [`${title}: ${profile.form.view.title || profile.form.view.name}${profile.form.inherited ? `, shown from ${profile.form.sectionsFrom}` : ''}`, ...this.form(profile.form)]
+                ? [`${title}: ${profile.form.view.title || profile.form.view.name}${profile.form.inherited ? `, shown from ${profile.form.sectionsFrom}` : ''}`, ...this.form(profile.form, full)]
                 : [];
         const items = (profile.behavior ?? []).filter(item => item.category === facet.id);
         if (items.length === 0) return [];
@@ -388,14 +388,14 @@ export class TableProfileText {
         return lines;
     }
 
-    private form(form: TableFormResult): string[] {
+    private form(form: TableFormResult, full: boolean): string[] {
         const off = form.notOnForm?.length
             ? [`  Not on the form, though a section record exists (no form lists it): ${form.notOnForm.map(section => section.caption || '(uncaptioned)').join(', ')}`]
             : [];
-        return [...this.sections(form), ...off];
+        return [...this.sections(form, full), ...off];
     }
 
-    private sections(form: TableFormResult): string[] {
+    private sections(form: TableFormResult, full: boolean): string[] {
         return form.sections.map((section, index) => {
             const at = (column: string): string =>
                 section.elements
@@ -403,7 +403,8 @@ export class TableProfileText {
                     .map(element => (element.kind === 'field' ? element.name : `(${element.kind})`))
                     .join(', ');
             const parts = [at('left') ? `left: ${at('left')}` : '', at('right') ? `right: ${at('right')}` : '', at('full') ? `full width: ${at('full')}` : ''].filter(Boolean);
-            return `  ${index + 1}. ${section.caption || '(main section)'}   ${parts.join(' · ') || 'empty'}`;
+            // In full, with the section's sys_id: it is what a caller needs to read or change that section's layout.
+            return `  ${index + 1}. ${section.caption || '(main section)'}${full ? `  [${section.sysId}]` : ''}   ${parts.join(' · ') || 'empty'}`;
         });
     }
 
