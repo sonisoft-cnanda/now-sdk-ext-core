@@ -65,6 +65,18 @@ beforeEach(() => {
 });
 
 describe('TableForm', () => {
+    it('treats the fields before a .split with no .begin_split as the left column, as the out-of-box incident form is stored', async () => {
+        // Seen on a real instance: number … route_reason, `.split`, contact_type … assigned_to, `.end_split`,
+        // short_description, description. There is no `.begin_split`.
+        fake.rows.sys_ui_element = layout(MAIN, 'number', 'caller_id', '.split', 'state', 'priority', '.end_split', 'short_description');
+        expect(placed(captioned(await read(), '').elements)).toEqual(['number:left', 'caller_id:left', 'state:right', 'priority:right', 'short_description:full']);
+    });
+
+    it('keeps what precedes a later, unopened split in its own row: only the fields since the last marker move left', async () => {
+        fake.rows.sys_ui_element = layout(MAIN, 'number', '.begin_split', 'a_left', '.split', 'a_right', '.end_split', 'full_one', 'b_left', '.split', 'b_right', '.end_split', 'full_two');
+        expect(placed(captioned(await read(), '').elements)).toEqual(['number:full', 'a_left:left', 'a_right:right', 'full_one:left', 'b_left:left', 'b_right:right', 'full_two:full']);
+    });
+
     describe('the Default view', () => {
         it('returns the table\'s sections in the order of the form, from sys_ui_form_section', async () => {
             const result = await read();

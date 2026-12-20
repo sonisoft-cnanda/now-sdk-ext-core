@@ -280,10 +280,10 @@ export class TableForm {
         // The order asked for is not relied on: the rows are put in position order here.
         const rows = result.rows.filter(row => ids.includes(text(row.sys_ui_section)))
             .sort((a, b) => position(a) - position(b) || text(a.sys_id).localeCompare(text(b.sys_id)));
-        const state = new Map<string, { column: TableFormElement['column']; next: number }>();
+        const state = new Map<string, { column: TableFormElement['column']; next: number; since: number }>();
         for (const row of rows) {
             const section = text(row.sys_ui_section);
-            const current = state.get(section) ?? { column: 'full', next: 0 };
+            const current = state.get(section) ?? { column: 'full', next: 0, since: 0 };
             state.set(section, current);
             const stored = position(row);
             // An element without a usable position follows the last one that has one.
@@ -293,7 +293,15 @@ export class TableForm {
             const type = text(row.type);
             const split = SPLITS.get(element) ?? SPLITS.get(type);
             if (split) {
+                // A section need not open its split: the out-of-box incident form has its fields, then `.split`,
+                // then `.end_split`, with no `.begin_split`. What came before the `.split` since the last marker is
+                // then the left column, not full width.
+                const placedSoFar = bySection.get(section);
+                if (split === 'right' && current.column === 'full' && placedSoFar) {
+                    for (const placed of placedSoFar.slice(current.since)) placed.column = 'left';
+                }
                 current.column = split;
+                current.since = placedSoFar?.length ?? 0;
                 continue;
             }
             // Only an untyped element that reads as a column name is a field: an annotation's or chart's element

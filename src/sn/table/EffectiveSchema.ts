@@ -1,10 +1,10 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
-import { flag, Row, TableReader, text } from './internal/TableReader';
+import { flag, Row, TABLE_NAME, TableReader, text } from './internal/TableReader';
 import { TableHierarchy } from './TableHierarchy';
 import type { ColumnChoice, ColumnDefault, EffectiveColumn, EffectiveSchemaOptions, EffectiveSchemaResult, TableRef, TableWarning } from './TableModels';
 
 const LANGUAGE = /^[a-z]{2,3}(_[a-zA-Z]{2,4})?$/;
-const DICTIONARY_FIELDS = ['name', 'element', 'column_label', 'internal_type', 'max_length', 'mandatory', 'read_only', 'active', 'reference',
+const DICTIONARY_FIELDS = ['name', 'element', 'column_label', 'internal_type', 'max_length', 'mandatory', 'read_only', 'active', 'reference', 'choice', 'choice_table', 'choice_field', 'dependent_on_field',
     'default_value', 'use_dynamic_default', 'dynamic_default_value'];
 /**
  * The flag that switches an override on is `<setting>_override` on current releases. The older spelling is asked
@@ -12,6 +12,7 @@ const DICTIONARY_FIELDS = ['name', 'element', 'column_label', 'internal_type', '
  */
 const OVERRIDE_FIELDS = ['name', 'element', 'default_value', 'default_value_override', 'override_default_value',
     'mandatory', 'mandatory_override', 'override_mandatory', 'read_only', 'read_only_override', 'override_read_only'];
+const CHOICE_FIELDS = ['name', 'element', 'value', 'label', 'sequence', 'dependent_value'];
 const MAX_COLUMNS = 20000;
 const MAX_CHOICES = 20000;
 
@@ -68,8 +69,18 @@ export class EffectiveSchema {
             this._optional('sys_dictionary_override', `nameIN${names.join(',')}`, OVERRIDE_FIELDS, 5000, warnings),
             this._optional('sys_documentation', `nameIN${names.join(',')}^language=${language}^elementISNOTEMPTY`, ['name', 'element', 'label', 'hint'], MAX_COLUMNS, warnings),
             // `!=true` and not `=false`: a choice whose inactive flag was never set is active.
-            this._optional('sys_choice', `nameIN${names.join(',')}^language=${language}^inactive!=true`, ['name', 'element', 'value', 'label', 'sequence'], MAX_CHOICES, warnings)
+            this._optional('sys_choice', `nameIN${names.join(',')}^language=${language}^inactive!=true`, CHOICE_FIELDS, MAX_CHOICES, warnings)
         ]);
+        // A column can take its list from another table's column (dictionary choice_table and choice_field):
+        // cmdb_ci_server.used_for uses cmdb_ci_service.used_for. Those lists are outside the chain: one more read.
+        const borrowed = new Map<string, { table: string; field: string }>();
+        for (const [name, row] of definitions) {
+            const source = { table: text(row.choice_table), field: text(row.choice_field) || name };
+            if (TABLE_NAME.test(source.table) && TABLE_NAME.test(source.field) && !names.includes(source.table)) borrowed.set(name, source);
+        }
+        const lent = borrowed.size === 0 ? [] : await this._optional('sys_choice',
+            `nameIN${[...new Set([...borrowed.values()].map(source => source.table))].join(',')}^elementIN${[...new Set([...borrowed.values()].map(source => source.field))].join(',')}^language=${language}^inactive!=true`,
+            CHOICE_FIELDS, MAX_CHOICES, warnings);
         const nearest = (rows: Row[], element: string): Row[] => {
             const matching = rows.filter(row => text(row.element) === element && depth(row.name) >= 0);
             const best = Math.min(...matching.map(row => depth(row.name)));
@@ -97,8 +108,14 @@ export class EffectiveSchema {
                 .filter((value): value is string => Boolean(value)).sort((a, b) => depth(a) - depth(b))[0];
 
             const label = nearest(labels, name)[0];
-            const list = nearest(choices, name);
+            const source = borrowed.get(name);
+            // `NULL_OVERRIDE` is the platform's own marker row, not a value a record can hold.
+            const list = (source ? lent.filter(choice => text(choice.name) === source.table && text(choice.element) === source.field) : nearest(choices, name))
+                .filter(choice => text(choice.value) !== 'NULL_OVERRIDE');
             const maxLength = Number.parseInt(text(row.max_length), 10);
+            // An inactive dictionary entry is not a column the platform offers. Checked against the platform's own
+            // metadata API on a real instance, which leaves out exactly these.
+            if (flag(row.active) === false && !options.includeInactive) continue;
             const column: EffectiveColumn = {
                 name,
                 label: text(label?.label) || text(row.column_label) || name,
@@ -115,11 +132,27 @@ export class EffectiveSchema {
                 ...(text(label?.hint) ? { hint: text(label?.hint) } : {}),
                 system: name.startsWith('sys_')
             };
-            if (list.length) {
+            // The dictionary says how the column uses its sys_choice rows: 1 a dropdown with "-- None --", 3 a
+            // dropdown without it, 2 suggestions that do not restrict the value. 0 or empty: the column does not
+            // use a list, whatever rows exist for it. An instance that does not return the setting keeps the old
+            // reading: rows mean a dropdown.
+            const choiceSetting = 'choice' in row ? text(row.choice) : '1';
+            const uses = choiceSetting === '1' || choiceSetting === '2' || choiceSetting === '3';
+            if (list.length && uses) {
+                // A list whose values depend on another column has one row per value and dependent value: the same
+                // value appears several times. Each value is reported once.
+                const seen = new Set<string>();
                 const values: ColumnChoice[] = list
                     .sort((a, b) => (Number(text(a.sequence)) || 0) - (Number(text(b.sequence)) || 0) || text(a.label).localeCompare(text(b.label)))
-                    .map(choice => ({ value: text(choice.value), label: text(choice.label) }));
-                column.choices = { count: values.length, table: text(list[0].name), ...(inline > 0 && values.length <= inline ? { values } : {}) };
+                    .map(choice => ({ value: text(choice.value), label: text(choice.label) }))
+                    .filter(choice => !seen.has(choice.value) && Boolean(seen.add(choice.value)));
+                const dependsOn = text(row.dependent_on_field) || (list.some(choice => text(choice.dependent_value)) ? 'another column' : '');
+                column.choices = {
+                    count: values.length, table: text(list[0].name), kind: choiceSetting === '2' ? 'suggestion' : 'dropdown',
+                    ...(choiceSetting === '2' ? {} : { allowsNone: choiceSetting === '1' }),
+                    ...(dependsOn ? { dependsOn } : {}),
+                    ...(inline > 0 && values.length <= inline ? { values } : {})
+                };
             }
             columns.push(column);
         }

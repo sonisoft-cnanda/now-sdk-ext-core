@@ -70,8 +70,24 @@ export interface ColumnChoice {
 export interface ColumnChoices {
     /** Active choices in the requested language. */
     count: number;
-    /** The table whose list applies: the nearest table in the chain that has one for this column. */
+    /**
+     * The table whose list applies: the nearest table in the chain that has one for this column, or the table the
+     * column borrows its list from (the dictionary's choice table).
+     */
     table: string;
+    /**
+     * How the column uses the list, from its dictionary entry: `dropdown` restricts the column to these values;
+     * `suggestion` offers them and accepts any other text (a short description).
+     */
+    kind: 'dropdown' | 'suggestion';
+    /** For a dropdown: whether "-- None --" (empty) is also offered. */
+    allowsNone?: boolean;
+    /**
+     * Set when which values are offered depends on the value of another column: that column's name, or
+     * `another column` when the dictionary does not name it. `values` then lists every value once, whatever it
+     * depends on.
+     */
+    dependsOn?: string;
     /** In order. Present when the list is no longer than `inlineChoices`; ask for the list itself otherwise. */
     values?: ColumnChoice[];
 }
@@ -120,6 +136,11 @@ export interface EffectiveSchemaOptions {
     inlineChoices?: number;
     /** Leave out the columns inherited from ancestors. Default false. */
     ownOnly?: boolean;
+    /**
+     * Also return columns whose dictionary entry is inactive. Default false: the platform does not offer them on
+     * forms or lists or through its own metadata API, so they are not columns a caller can use.
+     */
+    includeInactive?: boolean;
 }
 
 /** Every column a record of the table has: its own and the ones it inherits. */

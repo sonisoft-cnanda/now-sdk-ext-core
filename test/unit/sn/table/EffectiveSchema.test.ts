@@ -154,7 +154,7 @@ describe('EffectiveSchema', () => {
         it('uses the nearest table\'s list: incident\'s own state values, not task\'s', async () => {
             const state = named((await read()).columns, 'state');
             expect(state.choices).toEqual({
-                count: 3, table: 'incident',
+                count: 3, table: 'incident', kind: 'dropdown', allowsNone: true,
                 values: [{ value: '1', label: 'New' }, { value: '2', label: 'In Progress' }, { value: '6', label: 'Resolved' }]
             });
             expect(named((await read('task')).columns, 'state').choices).toMatchObject({ count: 2, table: 'task' });
@@ -173,8 +173,57 @@ describe('EffectiveSchema', () => {
         });
 
         it('returns a count without values for a list longer than inlineChoices', async () => {
-            expect(named((await read('incident', { inlineChoices: 2 })).columns, 'state').choices).toEqual({ count: 3, table: 'incident' });
-            expect(named((await read('incident', { inlineChoices: 0 })).columns, 'state').choices).toEqual({ count: 3, table: 'incident' });
+            expect(named((await read('incident', { inlineChoices: 2 })).columns, 'state').choices).toEqual({ count: 3, table: 'incident', kind: 'dropdown', allowsNone: true });
+            expect(named((await read('incident', { inlineChoices: 0 })).columns, 'state').choices).toEqual({ count: 3, table: 'incident', kind: 'dropdown', allowsNone: true });
+        });
+
+        it('follows the dictionary setting: a dropdown, a dropdown without None, suggestions, or no list at all', async () => {
+            // Seen on a real instance: task.short_description has sys_choice rows and choice=2 (suggestions), and the
+            // platform's own metadata API reports no choices for it.
+            const entry = (element: string): Row => fake.rows.sys_dictionary.find(row => row.name === 'task' && row.element === element)!;
+            entry('state').choice = '3';
+            entry('short_description').choice = '2';
+            const { columns } = await read();
+            expect(named(columns, 'state').choices).toMatchObject({ kind: 'dropdown', allowsNone: false });
+            expect(named(columns, 'short_description').choices).toEqual({ count: 1, table: 'task', kind: 'suggestion', values: [{ value: 'x', label: 'X' }] });
+
+            entry('short_description').choice = '0';
+            expect(named((await read()).columns, 'short_description').choices).toBeUndefined();
+            expect((await read()).counts.withChoices).toBe(1);
+        });
+
+        it('reads a list borrowed from another table\'s column', async () => {
+            // Seen on a real instance: cmdb_ci_server.used_for has choice_table cmdb_ci_service and no rows of its own.
+            fake.rows.sys_dictionary.push(column('incident', 'used_for', { choice: '3', choice_table: 'cmdb_ci_service', choice_field: 'used_for' }));
+            fake.rows.sys_choice.push(choice('cmdb_ci_service', 'used_for', 'Production', 'Production'), choice('cmdb_ci_service', 'used_for', 'Test', 'Test'),
+                choice('cmdb_ci_service', 'other', 'x', 'X'));
+            const usedFor = named((await read()).columns, 'used_for');
+            expect(usedFor.choices).toEqual({ count: 2, table: 'cmdb_ci_service', kind: 'dropdown', allowsNone: false, values: [{ value: 'Production', label: 'Production' }, { value: 'Test', label: 'Test' }] });
+            expect(fake.callsTo('sys_choice')).toHaveLength(2);
+        });
+
+        it('makes no second read when nothing is borrowed', async () => {
+            await read();
+            expect(fake.callsTo('sys_choice')).toHaveLength(1);
+        });
+
+        it('reports each value once when the list depends on another column, and says so', async () => {
+            // Seen on a real instance: cmdb_ci_hardware.hardware_substatus has 25 rows for 17 values.
+            fake.rows.sys_dictionary.push(column('incident', 'substatus', { choice: '1', dependent_on_field: 'category' }));
+            fake.rows.sys_choice.push(
+                choice('incident', 'substatus', 'available', 'Available', { dependent_value: 'in_stock', sequence: '1' }),
+                choice('incident', 'substatus', 'available', 'Available', { dependent_value: 'in_transit', sequence: '1' }),
+                choice('incident', 'substatus', 'lost', 'Lost', { dependent_value: 'retired', sequence: '2' })
+            );
+            expect(named((await read()).columns, 'substatus').choices).toEqual({
+                count: 2, table: 'incident', kind: 'dropdown', allowsNone: true, dependsOn: 'category',
+                values: [{ value: 'available', label: 'Available' }, { value: 'lost', label: 'Lost' }]
+            });
+        });
+
+        it('leaves out the platform\'s NULL_OVERRIDE marker row', async () => {
+            fake.rows.sys_choice.push(choice('incident', 'state', 'NULL_OVERRIDE', 'NULL_OVERRIDE', { sequence: '0' }));
+            expect(named((await read()).columns, 'state').choices!.values!.map(entry => entry.value)).toEqual(['1', '2', '6']);
         });
 
         it('counts the columns that have a list', async () => {
@@ -236,9 +285,14 @@ describe('EffectiveSchema', () => {
         expect(fake.calls).toHaveLength(0);
     });
 
-    it('marks an inactive dictionary entry', async () => {
+    it('leaves out a column whose dictionary entry is inactive, as the platform does, unless asked', async () => {
         fake.rows.sys_dictionary[1].active = 'false';
-        expect(named((await read()).columns, 'close_code').active).toBe(false);
-        expect(named((await read()).columns, 'severity').active).toBe(true);
+        const schema = await read();
+        expect(schema.columns.map(entry => entry.name)).not.toContain('close_code');
+        expect(schema.counts.total).toBe(7);
+        const all = await read('incident', { includeInactive: true });
+        expect(named(all.columns, 'close_code').active).toBe(false);
+        expect(named(all.columns, 'severity').active).toBe(true);
+        expect(all.counts.total).toBe(8);
     });
 });
