@@ -124,7 +124,8 @@ describe('TableProfile', () => {
         });
         expect(facet(profile, 'business_rules')).toMatchObject({ status: 'complete', total: 3, byTable: [{ table: 'incident', count: 2 }, { table: 'task', count: 1, inherited: true }] });
         expect(facet(profile, 'data_policies')).toMatchObject({ total: 1, byTable: [{ table: 'incident', count: 0 }, { table: 'task', count: 1 }] });
-        expect(facet(profile, 'ui_actions')).toMatchObject({ total: 2, byTable: [{ table: 'incident', count: 1 }, { table: 'global', count: 1, inherited: true }] });
+        // The UI action on global is counted, not listed (see the global tests below).
+        expect(facet(profile, 'ui_actions')).toMatchObject({ total: 1, byTable: [{ table: 'incident', count: 1 }], summary: { globalNotListed: 1 } });
         expect(facet(profile, 'acls')).toMatchObject({ total: 3, summary: { tableLevel: 2, fieldLevel: 1, shadowed: 1 } });
         expect(facet(profile, 'form')).toMatchObject({ total: 2, summary: { view: 'Default view', fields: 4, otherViews: ['Self Service'] } });
         expect(facet(profile, 'flows')).toMatchObject({ status: 'complete', total: 0, byTable: [{ table: 'incident', count: 0, inherited: false }] });
@@ -134,7 +135,7 @@ describe('TableProfile', () => {
     it('returns the things themselves: columns with inherited ones and choices, access controls with roles, the form by section', async () => {
         const profile = await describeTable();
         expect(profile.columns!.map(entry => `${entry.definedOn}.${entry.name}`)).toEqual(['incident.caller_id', 'incident.close_code', 'task.close_notes', 'task.state', 'task.sys_created_on']);
-        expect(profile.columns!.find(entry => entry.name === 'state')!.choices).toEqual({ count: 2, table: 'incident', values: [{ value: '1', label: 'New' }, { value: '6', label: 'Resolved' }] });
+        expect(profile.columns!.find(entry => entry.name === 'state')!.choices).toEqual({ count: 2, table: 'incident', kind: 'dropdown', allowsNone: true, values: [{ value: '1', label: 'New' }, { value: '6', label: 'Resolved' }] });
         expect(profile.acls!.map(entry => `${entry.name}/${entry.operation}:${entry.roles.join(',')}`)).toEqual(['incident/read:itil', 'incident.*/write:itil', 'task/read:task_reader']);
         expect(profile.form!.sections.map(entry => `${entry.caption}:${entry.elements.map(element => element.name).join(',')}`)).toEqual([':caller_id,state', 'Resolution Information:close_code,close_notes']);
     });
@@ -169,7 +170,7 @@ describe('TableProfile', () => {
             const profile = await describeTable();
             expect(behavior(profile, 'Validate on submit').summary).toEqual({ type: 'onSubmit' });
             expect(behavior(profile, 'Resolve').summary).toEqual({ actionName: 'resolve_incident', condition: 'current.state != 6', form: ['button'] });
-            expect(behavior(profile, 'Update')).toMatchObject({ table: 'global', inherited: true });
+            expect(behavior(await describeTable({ includeGlobal: true }), 'Update')).toMatchObject({ table: 'global', inherited: true });
         });
 
         it('never carry a script body', async () => {
@@ -181,6 +182,59 @@ describe('TableProfile', () => {
             expect((await describeTable()).behavior!.map(entry => entry.name)).not.toContain('Retired rule');
             const all = await describeTable({ includeInactive: true });
             expect(behavior(all, 'Retired rule').active).toBe(false);
+        });
+    });
+
+    describe('what is defined on global', () => {
+        beforeEach(() => {
+            const fields = Object.fromEntries(SOURCE_FIELDS.sys_script.map(field => [field, '']));
+            fake.rows.sys_script.push(
+                { ...fields, sys_id: id(250), collection: 'global', name: 'getMyApprovals', active: 'true', when: 'before' },
+                { ...fields, sys_id: id(251), collection: 'global', name: 'String functions', active: 'true', when: 'after' },
+                { ...fields, sys_id: id(252), collection: 'global', name: 'global events', active: 'true', when: 'after', action_insert: 'true', action_update: 'true' },
+                { ...fields, sys_id: id(253), collection: 'global', name: 'Retired global', active: 'false', when: 'before' }
+            );
+        });
+
+        it('is counted and not listed by default: it applies to every table and says little about this one', async () => {
+            const profile = await describeTable();
+            const rules = facet(profile, 'business_rules');
+            expect(rules).toMatchObject({ status: 'complete', total: 3, summary: { globalNotListed: 3, globalWithOperation: 1 } });
+            expect(rules.byTable.map(entry => entry.table)).toEqual(['incident', 'task']);
+            expect(profile.behavior!.some(entry => entry.table === 'global')).toBe(false);
+            expect(facet(profile, 'ui_actions').summary).toEqual({ globalNotListed: 1 });
+        });
+
+        it('is listed when asked for, marked as inherited from global, and then not counted apart', async () => {
+            const profile = await describeTable({ includeGlobal: true });
+            const rules = facet(profile, 'business_rules');
+            expect(rules.total).toBe(6);
+            expect(rules.byTable).toEqual(expect.arrayContaining([{ table: 'global', count: 3, inherited: true }]));
+            expect(rules.summary).toBeUndefined();
+            expect(behavior(profile, 'global events')).toMatchObject({ table: 'global', inherited: true, summary: { operations: ['insert', 'update'], when: 'after' } });
+            // One with no operation set defines functions and acts on no record: its summary has no operations.
+            expect(behavior(profile, 'getMyApprovals').summary.operations).toBeUndefined();
+            expect(facet(profile, 'ui_actions')).toMatchObject({ total: 2 });
+        });
+
+        it('counts inactive ones only when inactive items were asked for', async () => {
+            expect(facet(await describeTable({ includeInactive: true }), 'business_rules').summary).toMatchObject({ globalNotListed: 4 });
+        });
+
+        it('checks the table on the rows returned, so an instance that ignores the query term cannot inflate the count', async () => {
+            const spy = jest.mocked((await import('../../../../src/comm/http/TableAPIRequest')).TableAPIRequest.prototype.get);
+            const answer = spy.getMockImplementation()!;
+            spy.mockImplementation((table: string, params: object) => {
+                const query = params as { sysparm_query?: string };
+                return answer(table, { ...query, sysparm_query: (query.sysparm_query ?? '').replace('collection=global^', '') });
+            });
+            expect(facet(await describeTable({ facets: ['business_rules'] }), 'business_rules').summary).toMatchObject({ globalNotListed: 3 });
+        });
+
+        it('is not asked about when business rules and UI actions were not', async () => {
+            await describeTable({ facets: ['columns', 'data_policies'] });
+            expect(fake.callsTo('sys_script')).toHaveLength(0);
+            expect(fake.callsTo('sys_ui_action')).toHaveLength(0);
         });
     });
 

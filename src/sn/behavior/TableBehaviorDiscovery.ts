@@ -43,6 +43,13 @@ const FLOW_SOURCE: Source = { table: 'sys_hub_flow', target: '', fields: split('
 const DETAIL_NAMES: BehaviorDetail[] = ['scripts', 'definitions', 'dependencies'];
 const TABLE_NAME = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const SYS_ID = /^[a-f0-9]{32}$/i;
+/**
+ * The sys_id of a record that is listed. Nearly always 32 hexadecimal characters, but not always: an out-of-box
+ * instance has UI actions whose sys_id is a name (`sysverb_query`, `sysverb_post_update`). Insisting on hex made
+ * the whole category fail as soon as a page reached one of them. Letters, digits and underscores, up to the
+ * column's 32 characters, are safe inside an encoded query.
+ */
+const RECORD_ID = /^[A-Za-z0-9_]{1,32}$/;
 const string = (value: unknown): string => {
     if (typeof value === 'string') return value;
     if (value && typeof value === 'object' && 'value' in value) return string(value.value);
@@ -112,13 +119,13 @@ class Reader {
         const limit = options.limit ?? 50;
         if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer from 1 to 200.');
         if (options.name && (options.name.length > 128 || /[\^\r\n]/.test(options.name))) throw new Error('name must be at most 128 characters and cannot contain encoded-query operators.');
-        if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !SYS_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
+        if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !RECORD_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
         const hierarchy = await this._hierarchy(table);
         const metadataTables = categories.flatMap(category => SOURCES[category]).filter(source => source.table !== 'sys_hub_trigger_instance_v2' || options.includeInactive).map(source => source.table);
         for (let index = 0; index < metadataTables.length; index += 4) await Promise.allSettled(metadataTables.slice(index, index + 4).map(source => this._fields(source)));
         const result: TableBehaviorResult = { table, ancestors: hierarchy.slice(1), requestedDetails: this._details, categories: [], dependencies: [], warnings: [], visibility: 'accessible_configuration' };
         for (const category of categories) {
-            const signature = createHash('sha256').update(JSON.stringify({ table, category, inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
+            const signature = createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
             const cursor = this._cursor(options.cursors?.[category], signature);
             const section: BehaviorCategoryResult = { category, status: 'complete', items: [], warnings: [] };
             result.categories.push(section);
@@ -151,8 +158,9 @@ class Reader {
                     let query = `${source.target}=${table}`;
                     if (options.includeInherited !== false && !source.exact) {
                         const parents = hierarchy.slice(1);
-                        // Defined for every table: a business rule or UI action on `global` runs on this one too.
-                        if (category === 'ui_actions' || category === 'business_rules') parents.push('global');
+                        // `global` belongs to no table and applies to all of them. UI actions on it are returned unless
+                        // refused; business rules on it only when asked for (see TableBehaviorOptions.includeGlobal).
+                        if ((category === 'ui_actions' && options.includeGlobal !== false) || (category === 'business_rules' && options.includeGlobal === true)) parents.push('global');
                         if (parents.length) {
                             if (source.inherit) {
                                 this._require(source.table, fields, [source.inherit]);
@@ -258,7 +266,7 @@ class Reader {
     }
 
     private _source(ref: BehaviorReference): Source {
-        if (!ref || !SYS_ID.test(ref.sysId)) throw new Error('Each reference requires a 32-character hexadecimal sysId.');
+        if (!ref || !RECORD_ID.test(ref.sysId)) throw new Error('Each reference requires a sysId of letters, digits and underscores, 32 characters at most.');
         const candidates = SOURCES[ref.kind as BehaviorCategory] ?? (Object.prototype.hasOwnProperty.call(EXTRA, ref.kind) ? [EXTRA[ref.kind]] : []);
         const source = [...candidates, ...(ref.kind === 'flows' ? [FLOW_SOURCE] : [])].find(value => value.table === ref.sourceTable);
         if (!source) throw new Error(`Unsupported behavior reference kind/sourceTable: ${String(ref.kind)}/${String(ref.sourceTable)}`);
@@ -271,7 +279,7 @@ class Reader {
 
     private _item(kind: BehaviorKind, source: Source, row: Row, fields: Set<string>, requestedTable?: string): BehaviorItem {
         const id = string(row.sys_id);
-        if (!SYS_ID.test(id)) throw new ReadFailure({ code: 'malformed_response', message: 'Metadata record lacks a valid sys_id.', sourceTable: source.table });
+        if (!RECORD_ID.test(id)) throw new ReadFailure({ code: 'malformed_response', message: 'Metadata record lacks a valid sys_id.', sourceTable: source.table });
         const scriptFields = (source.scripts ?? []).filter(field => fields.has(field));
         const configuration: BehaviorConfiguration = {};
         const scripts: Record<string, string> = {};
@@ -397,7 +405,7 @@ class Reader {
 
     private async _children(table: string, foreignKey: string, ids: string[], wanted: string[], scriptFields: string[] = []): Promise<BehaviorRelatedRecord[]> {
         if (!ids.length) return [];
-        if (ids.some(id => !SYS_ID.test(id))) throw new ReadFailure({ code: 'malformed_response', message: `Invalid related-record reference for ${table}; no query issued.`, sourceTable: table });
+        if (ids.some(id => !RECORD_ID.test(id))) throw new ReadFailure({ code: 'malformed_response', message: `Invalid related-record reference for ${table}; no query issued.`, sourceTable: table });
         const fields = await this._fields(table);
         this._require(table, fields, [foreignKey]);
         const scripts = this._details.includes('scripts') || this._details.includes('dependencies') ? scriptFields : [];

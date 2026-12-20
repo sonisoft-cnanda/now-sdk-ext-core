@@ -6,7 +6,7 @@ import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { EffectiveSchema } from './EffectiveSchema';
-import { flag, TableReader, text } from './internal/TableReader';
+import { flag, Row, TableReader, text } from './internal/TableReader';
 import { TableAccessControls } from './TableAccessControls';
 import { TableForm } from './TableForm';
 import { TableHierarchy } from './TableHierarchy';
@@ -30,7 +30,10 @@ const FACETS: Array<{ id: TableFacetId; title: string; runs: TableFacetRuns }> =
 ];
 const BEHAVIOR_LIMIT = 200;
 const BEHAVIOR_BYTES = 1_048_576;
-const WHEN_ORDER = ['before', 'after', 'async', 'async_always', 'display'];
+/** sys_script.when as stored, in the order the rules run for a write; display rules, which run when a form loads, last. */
+const WHEN_ORDER = ['before', 'after', 'async', 'async_always', 'before_display', 'display'];
+/** Items on `global` that exist and were not listed. Absent: not asked for, or could not be counted. */
+type GlobalCounts = { businessRules?: number; businessRulesWithOperation?: number; uiActions?: number };
 const isBehavior = (id: TableFacetId): id is BehaviorCategory => (BEHAVIOR_CATEGORIES as readonly string[]).includes(id);
 const set = (target: Record<string, unknown>, key: string, value: unknown): void => {
     if (value !== undefined && value !== '' && !(Array.isArray(value) && value.length === 0)) target[key] = value;
@@ -74,7 +77,7 @@ export class TableProfile {
             wanted.has('columns') ? this._columns(table, reader, options, result, facets).catch(error => unavailable('columns', error, 'sys_dictionary')) : undefined,
             wanted.has('acls') ? this._acls(table, reader, options, result, facets).catch(error => unavailable('acls', error, 'sys_security_acl')) : undefined,
             wanted.has('form') ? this._form(table, reader, options, result, facets).catch(error => unavailable('form', error, 'sys_ui_section')) : undefined,
-            categories.length ? this._behavior(table, categories, options, result, facets).catch(error => { for (const category of categories) unavailable(category, error); }) : undefined,
+            categories.length ? this._behavior(table, categories, reader, options, result, facets).catch(error => { for (const category of categories) unavailable(category, error); }) : undefined,
             options.records === false ? undefined : this._records(table, result, warnings)
         ]);
 
@@ -88,7 +91,7 @@ export class TableProfile {
     }
 
     private async _columns(table: string, reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
-        const schema = await new EffectiveSchema(this._instance, reader).read(table, { language: options.language, inlineChoices: options.inlineChoices });
+        const schema = await new EffectiveSchema(this._instance, reader).read(table, { language: options.language, inlineChoices: options.inlineChoices, includeInactive: options.includeInactive });
         result.columns = schema.columns;
         result.warnings.push(...schema.warnings);
         facets.set('columns', {
@@ -122,10 +125,14 @@ export class TableProfile {
         });
     }
 
-    private async _behavior(table: string, categories: BehaviorCategory[], options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
-        const behavior: TableBehaviorResult = await new TableBehaviorDiscovery(this._instance).discoverTableBehavior(table, {
-            categories, includeInactive: options.includeInactive, limit: BEHAVIOR_LIMIT, maxBytes: BEHAVIOR_BYTES
-        });
+    private async _behavior(table: string, categories: BehaviorCategory[], reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
+        const includeGlobal = options.includeGlobal === true;
+        const [behavior, global]: [TableBehaviorResult, GlobalCounts] = await Promise.all([
+            new TableBehaviorDiscovery(this._instance).discoverTableBehavior(table, {
+                categories, includeGlobal, includeInactive: options.includeInactive, limit: BEHAVIOR_LIMIT, maxBytes: BEHAVIOR_BYTES
+            }),
+            includeGlobal ? Promise.resolve({}) : this._global(reader, categories, options, result.warnings)
+        ]);
         const chain = [table, ...behavior.ancestors];
         const depth = (name: string): number => (chain.indexOf(name) === -1 ? chain.length : chain.indexOf(name));
         const summaries: TableBehaviorSummary[] = [];
@@ -133,9 +140,43 @@ export class TableProfile {
             const items = category.items.map(item => this._summarise(category.category, item, table));
             items.sort((a, b) => this._order(a) - this._order(b) || depth(a.table) - depth(b.table) || a.name.localeCompare(b.name));
             summaries.push(...items);
-            facets.set(category.category, this._behaviorFacet(category, items, category.items, chain));
+            const facet = this._behaviorFacet(category, items, category.items, chain);
+            const notListed = category.category === 'business_rules' ? global.businessRules : category.category === 'ui_actions' ? global.uiActions : undefined;
+            if (notListed !== undefined && facet.status !== 'unavailable') {
+                facet.summary = { ...facet.summary, globalNotListed: notListed, ...(category.category === 'business_rules' ? { globalWithOperation: global.businessRulesWithOperation ?? 0 } : {}) };
+            }
+            facets.set(category.category, facet);
         }
         result.behavior = summaries;
+    }
+
+    /**
+     * How many business rules and UI actions exist on `global`, without listing them. A count that cannot be read
+     * is a warning and is left out of the summary: it must not read as "none".
+     */
+    private async _global(reader: TableReader, categories: BehaviorCategory[], options: TableProfileOptions, warnings: TableWarning[]): Promise<GlobalCounts> {
+        const counts: GlobalCounts = {};
+        const active = options.includeInactive ? '' : '^active=true';
+        const read = async (source: string, column: string, fields: string[]): Promise<Row[] | undefined> => {
+            try {
+                const result = await reader.readAll(source, `${column}=global${active}`, [column, 'active', ...fields], { max: 2000 });
+                // Checked on the values returned: an instance ignores a query term on a column it does not have.
+                return result.rows.filter(row => text(row[column]) === 'global' && (options.includeInactive || flag(row.active) !== false));
+            } catch (error) {
+                warnings.push(reader.warning(error, source));
+                return undefined;
+            }
+        };
+        const [rules, actions] = await Promise.all([
+            categories.includes('business_rules') ? read('sys_script', 'collection', ['action_insert', 'action_update', 'action_delete', 'action_query']) : undefined,
+            categories.includes('ui_actions') ? read('sys_ui_action', 'table', []) : undefined
+        ]);
+        if (rules) {
+            counts.businessRules = rules.length;
+            counts.businessRulesWithOperation = rules.filter(row => ['action_insert', 'action_update', 'action_delete', 'action_query'].some(name => flag(row[name]) === true)).length;
+        }
+        if (actions) counts.uiActions = actions.length;
+        return counts;
     }
 
     private _behaviorFacet(category: BehaviorCategoryResult, items: TableBehaviorSummary[], raw: BehaviorItem[], chain: string[]): TableFacet {

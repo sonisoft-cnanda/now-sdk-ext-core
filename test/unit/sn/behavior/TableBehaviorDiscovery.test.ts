@@ -209,15 +209,53 @@ describe('TableBehaviorDiscovery', () => {
         expect(calls.find(call => call.table === 'sttrm_state')?.query).not.toContain(id(9));
     });
 
-    it('includes business rules defined for every table (global), marked as inherited', async () => {
+    it('lists a record whose sys_id is a name, as some out-of-box UI actions have', async () => {
+        // Seen on a real instance: sysverb_query and sysverb_post_update on the global table. A hex-only check
+        // failed the whole category as soon as a page reached one.
+        rows.sys_ui_action = [
+            { sys_id: id(1), table: 'incident', name: 'Resolve', active: 'true' },
+            { sys_id: 'sysverb_query', table: 'global', name: 'Search', active: 'true' },
+            { sys_id: 'sysverb_post_update', table: 'global', name: 'Update', active: 'true' }
+        ];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['ui_actions'] });
+        expect(result.categories[0].status).not.toBe('unavailable');
+        expect(result.categories[0].items.map(item => item.reference.sysId).sort()).toEqual([id(1), 'sysverb_post_update', 'sysverb_query'].sort());
+        const details = await discovery.getBehaviorDetails([{ kind: 'ui_actions', sourceTable: 'sys_ui_action', sysId: 'sysverb_query' }]);
+        expect(details.items.map(item => item.name)).toEqual(['Search']);
+    });
+
+    it('still refuses a sys_id that could change the query', async () => {
+        rows.sys_ui_action = [{ sys_id: 'x^ORactive=true', table: 'incident', name: 'Bad', active: 'true' }];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['ui_actions'] });
+        expect(result.categories[0].items).toHaveLength(0);
+        expect(result.categories[0].warnings.map(warning => warning.code)).toContain('malformed_response');
+        await expect(discovery.getBehaviorDetails([{ kind: 'ui_actions', sourceTable: 'sys_ui_action', sysId: 'a^b' }])).rejects.toThrow(/sysId/);
+        await expect(discovery.discoverTableBehavior('incident', { sysIds: ['a,b'] })).rejects.toThrow(/sys_ids/);
+    });
+
+    it('returns business rules on global only when asked, marked as inherited', async () => {
         rows.sys_script = [
             { sys_id: id(1), collection: 'global', name: 'Runs everywhere', active: 'true', when: 'before' },
             { sys_id: id(2), collection: 'incident', name: 'Own', active: 'true', when: 'before' }
         ];
-        const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
-        expect(result.categories[0].items.map(item => `${item.name}:${item.table}:${item.inherited}`).sort()).toEqual(['Own:incident:false', 'Runs everywhere:global:true']);
-        const own = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], includeInherited: false });
+        const byDefault = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
+        expect(byDefault.categories[0].items.map(item => item.name)).toEqual(['Own']);
+        const withGlobal = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], includeGlobal: true });
+        expect(withGlobal.categories[0].items.map(item => `${item.name}:${item.table}:${item.inherited}`).sort()).toEqual(['Own:incident:false', 'Runs everywhere:global:true']);
+        const own = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], includeGlobal: true, includeInherited: false });
         expect(own.categories[0].items.map(item => item.name)).toEqual(['Own']);
+    });
+
+    it('returns UI actions on global unless told not to', async () => {
+        rows.sys_ui_action = [
+            { sys_id: id(1), table: 'global', name: 'Update', active: 'true' },
+            { sys_id: id(2), table: 'incident', name: 'Resolve', active: 'true' }
+        ];
+        const names = async (includeGlobal?: boolean): Promise<string[]> =>
+            (await discovery.discoverTableBehavior('incident', { categories: ['ui_actions'], includeGlobal })).categories[0].items.map(item => item.name).sort();
+        expect(await names()).toEqual(['Resolve', 'Update']);
+        expect(await names(true)).toEqual(['Resolve', 'Update']);
+        expect(await names(false)).toEqual(['Resolve']);
     });
 
     it('includes legacy workflows on a parent table, which also run for the child', async () => {

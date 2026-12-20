@@ -29,7 +29,12 @@ export interface TableFacet {
     atLeast?: boolean;
     /** How many are defined on each table, the table itself first. `global` appears as a table. */
     byTable: Array<{ table: string; count: number; inherited: boolean }>;
-    /** A few facts about the kind as a whole: mandatory columns, field-level ACLs, the form's view. */
+    /**
+     * A few facts about the kind as a whole: mandatory columns, field-level ACLs, the form's view. For business
+     * rules and UI actions when global items are not listed: `globalNotListed`, how many exist on `global`, and for
+     * business rules `globalWithOperation`, how many of those have insert, update, delete or query set (the rest
+     * only define functions for other scripts to call).
+     */
     summary?: Record<string, number | string | string[]>;
     reason?: string;
 }
@@ -68,6 +73,12 @@ export interface TableProfileOptions {
     language?: string;
     /** Choice lists up to this length come with their values. Default 12. */
     inlineChoices?: number;
+    /**
+     * Also list the business rules and UI actions defined on the `global` table. Default false: they are counted,
+     * in the facet's `summary`, and not listed. They apply to every table, so they say little about this one, and
+     * an out-of-box instance has about as many global business rules as incident and task have between them.
+     */
+    includeGlobal?: boolean;
     /** Also return inactive rules, policies, scripts and access controls. Default false. */
     includeInactive?: boolean;
     /** Count the table's records. Default true. One request; needs read access to the table's data. */
