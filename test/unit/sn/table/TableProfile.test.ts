@@ -318,6 +318,29 @@ describe('TableProfile', () => {
         });
     });
 
+    it('reads the kinds side by side: the longest chain of requests, one waiting for the next, stays short', async () => {
+        // Measured on a real instance: the behaviour kinds were read one after another, thirty-three requests end
+        // to end, and the call took four to seven seconds. Requests are released here in waves: everything that
+        // is waiting is answered at once, so the number of waves is the length of the longest chain.
+        const spy = jest.mocked((await import('../../../../src/comm/http/TableAPIRequest')).TableAPIRequest.prototype.get);
+        const answer = spy.getMockImplementation()!;
+        const waiting: Array<() => void> = [];
+        spy.mockImplementation((table: string, params: object) => new Promise(resolve => { waiting.push(() => resolve(answer(table, params))); }));
+        let finished = false;
+        const run = describeTable().finally(() => { finished = true; });
+        let waves = 0;
+        for (let turn = 0; !finished && turn < 2000; turn++) {
+            await new Promise(resolve => setImmediate(resolve));
+            if (waiting.length) {
+                waves++;
+                for (const release of waiting.splice(0)) release();
+            }
+        }
+        const profile = await run;
+        expect(profile.facets).toHaveLength(11);
+        expect(waves).toBeLessThanOrEqual(12);
+    });
+
     it('stays within a bounded number of requests for a table with one ancestor', async () => {
         await describeTable();
         expect(fake.calls.length).toBeLessThanOrEqual(60);

@@ -127,12 +127,18 @@ export class TableProfile {
 
     private async _behavior(table: string, categories: BehaviorCategory[], reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
         const includeGlobal = options.includeGlobal === true;
-        const [behavior, global]: [TableBehaviorResult, GlobalCounts] = await Promise.all([
-            new TableBehaviorDiscovery(this._instance).discoverTableBehavior(table, {
-                categories, includeGlobal, includeInactive: options.includeInactive, limit: BEHAVIOR_LIMIT, maxBytes: BEHAVIOR_BYTES
-            }),
+        // One call per kind, at the same time. The behaviour reader takes the kinds it is given one after another,
+        // and each needs three to ten requests in a row: asked for together they were thirty-odd requests end to
+        // end, which on a real instance was four to six seconds of a six-second answer. They share this profile's
+        // reader, so the table's hierarchy is still read once.
+        const discovery = new TableBehaviorDiscovery(this._instance, reader);
+        const [sections, global]: [TableBehaviorResult[], GlobalCounts] = await Promise.all([
+            Promise.all(categories.map(category => discovery.discoverTableBehavior(table, {
+                categories: [category], includeGlobal, includeInactive: options.includeInactive, limit: BEHAVIOR_LIMIT, maxBytes: BEHAVIOR_BYTES
+            }))),
             includeGlobal ? Promise.resolve({}) : this._global(reader, categories, options, result.warnings)
         ]);
+        const behavior = { ancestors: sections[0]?.ancestors ?? [], categories: sections.flatMap(section => section.categories) };
         const chain = [table, ...behavior.ancestors];
         const depth = (name: string): number => (chain.indexOf(name) === -1 ? chain.length : chain.indexOf(name));
         const summaries: TableBehaviorSummary[] = [];

@@ -6,6 +6,7 @@ import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { FlowManager } from '../flow/FlowManager';
 import { TableHierarchy } from '../table/TableHierarchy';
+import type { TableReader } from '../table/internal/TableReader';
 import { isTableReadError } from '../table/TableReadError';
 import {
     BEHAVIOR_CATEGORIES, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
@@ -66,16 +67,20 @@ class ReadFailure extends Error {
 
 /** Read-only discovery of table configuration and batched artifact details. */
 export class TableBehaviorDiscovery {
-    public constructor(private readonly _instance: ServiceNowInstance) {}
+    /**
+     * @param _reader A reader to share with other table readers, so that a table's hierarchy is read once
+     *                however many of them walk it. Left out, each call reads on its own.
+     */
+    public constructor(private readonly _instance: ServiceNowInstance, private readonly _reader?: TableReader) {}
 
     /** Discover active, applicable configuration; request optional detail without an extra call. */
     public async discoverTableBehavior(table: string, options: TableBehaviorOptions = {}): Promise<TableBehaviorResult> {
-        return new Reader(this._instance, options).discover(table, options);
+        return new Reader(this._instance, options, this._reader).discover(table, options);
     }
 
     /** Retrieve up to 50 known artifacts without scanning a table's behavior inventory. */
     public async getBehaviorDetails(references: BehaviorReference[], options: BehaviorDetailOptions = {}): Promise<BehaviorDetailsResult> {
-        return new Reader(this._instance, options).details(references);
+        return new Reader(this._instance, options, this._reader).details(references);
     }
 }
 
@@ -93,9 +98,9 @@ class Reader {
     private readonly _dependencyAttempts = new Set<string>();
     private readonly _expanded = new Map<string, BehaviorItem>();
 
-    constructor(instance: ServiceNowInstance, options: BehaviorDetailOptions) {
+    constructor(instance: ServiceNowInstance, options: BehaviorDetailOptions, reader?: TableReader) {
         this._api = new TableAPIRequest(instance);
-        this._tables = new TableHierarchy(instance);
+        this._tables = new TableHierarchy(instance, reader);
         this._instance = instance;
         this._details = [...new Set(options.details ?? [])];
         if (this._details.some(value => !DETAIL_NAMES.includes(value))) throw new Error('Unknown behavior detail. Use scripts, definitions, dependencies.');
@@ -471,8 +476,13 @@ class Reader {
                 }
             }
             if (category === 'ui_actions') {
-                attach(await this._children('sys_ui_action_role', 'sys_ui_action', ids, ['sys_user_role']), 'sys_ui_action');
-                attach(await this._children('sys_ui_action_view', 'sys_ui_action', ids, ['sys_ui_view', 'visibility']), 'sys_ui_action');
+                // Read together, attached in the same order as before.
+                const [roles, views] = await Promise.all([
+                    this._children('sys_ui_action_role', 'sys_ui_action', ids, ['sys_user_role']),
+                    this._children('sys_ui_action_view', 'sys_ui_action', ids, ['sys_ui_view', 'visibility'])
+                ]);
+                attach(roles, 'sys_ui_action');
+                attach(views, 'sys_ui_action');
                 for (const item of items) {
                     const overrides = items.filter(other => string(other.configuration.sys_overrides) === item.reference.sysId);
                     if (overrides.length) item.configuration.overriddenBy = overrides.map(other => other.reference);
