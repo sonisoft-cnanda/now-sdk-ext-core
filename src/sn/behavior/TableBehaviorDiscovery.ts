@@ -25,7 +25,8 @@ const SOURCES: Record<BehaviorCategory, Source[]> = {
     client_scripts: [{ table: 'sys_script_client', target: 'table', inherit: 'applies_extended', fields: split('table,type,field,ui_type,view,global,applies_extended,isolate_script,condition'), scripts: ['script'] }],
     ui_policies: [{ table: 'sys_ui_policy', target: 'table', inherit: 'inherit', fields: split('table,conditions,on_load,reverse_if_false,inherit,global,view,run_scripts,ui_type'), scripts: ['script_true', 'script_false'] }],
     data_policies: [{ table: 'sys_data_policy2', target: 'model_table', inherit: 'inherit', fields: split('model_table,conditions,reverse_if_false,inherit,apply_import_set,apply_soap,enforce_ui') }],
-    workflows: [{ table: 'wf_workflow_version', target: 'table', exact: true, fields: split('table,workflow,published,condition,condition_type,run_multiple,expected_time,start,checked_out,valid_from,valid_to,after_business_rules') }],
+    // Not exact: a workflow on a parent table also runs for records of the tables that extend it.
+    workflows: [{ table: 'wf_workflow_version', target: 'table', fields: split('table,workflow,published,condition,condition_type,run_multiple,expected_time,start,checked_out,valid_from,valid_to,after_business_rules') }],
     flows: [{ table: 'sys_flow_record_trigger', target: 'table', inherit: 'run_on_extended', fields: split('table,condition,conditions,on_insert,on_update,on_delete,published_version,trigger_definition,trigger_type,type,run_on_extended,trigger_strategy,run_flow_in,run_when_setting,run_when_user_setting,run_when_user_list') }, { table: 'sys_hub_trigger_instance_v2', target: '', fields: split('flow,trigger_type,trigger_inputs,published_version,comment') }],
     state_models: [
         { table: 'sys_state_model', target: 'table', exact: true, fields: split('table,condition,conditions,state_field,global_exit_condition') },
@@ -150,7 +151,8 @@ class Reader {
                     let query = `${source.target}=${table}`;
                     if (options.includeInherited !== false && !source.exact) {
                         const parents = hierarchy.slice(1);
-                        if (category === 'ui_actions') parents.push('global');
+                        // Defined for every table: a business rule or UI action on `global` runs on this one too.
+                        if (category === 'ui_actions' || category === 'business_rules') parents.push('global');
                         if (parents.length) {
                             if (source.inherit) {
                                 this._require(source.table, fields, [source.inherit]);

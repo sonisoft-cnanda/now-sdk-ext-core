@@ -209,6 +209,29 @@ describe('TableBehaviorDiscovery', () => {
         expect(calls.find(call => call.table === 'sttrm_state')?.query).not.toContain(id(9));
     });
 
+    it('includes business rules defined for every table (global), marked as inherited', async () => {
+        rows.sys_script = [
+            { sys_id: id(1), collection: 'global', name: 'Runs everywhere', active: 'true', when: 'before' },
+            { sys_id: id(2), collection: 'incident', name: 'Own', active: 'true', when: 'before' }
+        ];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
+        expect(result.categories[0].items.map(item => `${item.name}:${item.table}:${item.inherited}`).sort()).toEqual(['Own:incident:false', 'Runs everywhere:global:true']);
+        const own = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], includeInherited: false });
+        expect(own.categories[0].items.map(item => item.name)).toEqual(['Own']);
+    });
+
+    it('includes legacy workflows on a parent table, which also run for the child', async () => {
+        rows.wf_workflow_version = [
+            { sys_id: id(1), table: 'task', name: 'Task approval', active: 'true', published: 'true' },
+            { sys_id: id(2), table: 'incident', name: 'Incident routing', active: 'true', published: 'true' },
+            { sys_id: id(3), table: 'change_request', name: 'Change', active: 'true', published: 'true' }
+        ];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['workflows'] });
+        expect(result.categories[0].items.map(item => `${item.name}:${item.inherited}`).sort()).toEqual(['Incident routing:false', 'Task approval:true']);
+        const own = await discovery.discoverTableBehavior('incident', { categories: ['workflows'], includeInherited: false });
+        expect(own.categories[0].items.map(item => item.name)).toEqual(['Incident routing']);
+    });
+
     it('retrieves published workflow activities, transitions and variables only on request', async () => {
         rows.wf_workflow_version = [{ sys_id: id(1), table: 'incident', active: 'true', published: 'true' }, { sys_id: id(2), table: 'incident', active: 'true', published: 'false' }];
         rows.wf_activity = [{ sys_id: id(3), workflow_version: id(1) }];
