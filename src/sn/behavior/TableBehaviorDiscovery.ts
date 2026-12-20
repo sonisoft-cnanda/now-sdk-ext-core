@@ -6,6 +6,7 @@ import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { FlowManager } from '../flow/FlowManager';
 import { TableHierarchy } from '../table/TableHierarchy';
+import { gatedRead } from '../table/internal/RequestGate';
 import type { TableReader } from '../table/internal/TableReader';
 import { isTableReadError } from '../table/TableReadError';
 import {
@@ -363,10 +364,12 @@ class Reader {
     }
 
     private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number): Promise<Row[]> {
-        const response = await this._api.get<{ result: unknown }>(table, {
+        // Through the gate every table reader of this instance shares: a few at a time, and a read the instance
+        // put off (202) is asked again.
+        const response = await gatedRead(this._instance, () => this._api.get<{ result: unknown }>(table, {
             sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: limit, sysparm_offset: offset,
             sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', sysparm_no_count: 'true'
-        });
+        }));
         if (response?.status === 401) throw new Error('Authentication failed (401) while reading table behavior.');
         if (response?.status !== 200) throw new ReadFailure({ code: response?.status === 403 ? 'permission_denied' : response?.status === 404 ? 'not_found' : 'request_failed', message: `Reading ${table} failed (HTTP ${response?.status ?? 'unknown'}).`, sourceTable: table });
         const rows = response.bodyObject?.result;

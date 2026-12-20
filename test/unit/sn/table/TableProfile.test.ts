@@ -338,7 +338,9 @@ describe('TableProfile', () => {
         }
         const profile = await run;
         expect(profile.facets).toHaveLength(11);
-        expect(waves).toBeLessThanOrEqual(12);
+        // Four reads at a time (see RequestGate), so 57 requests cannot take fewer than fifteen waves. One after
+        // another per kind, as it was, took thirty-two.
+        expect(waves).toBeLessThanOrEqual(17);
     });
 
     it('stays within a bounded number of requests for a table with one ancestor', async () => {

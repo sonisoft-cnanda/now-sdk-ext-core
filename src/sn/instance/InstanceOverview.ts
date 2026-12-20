@@ -60,7 +60,11 @@ export class InstanceOverview {
             part('the instance version', async () => {
                 const rows = await reader.read('sys_properties', `nameIN${VERSION_PROPERTIES.join(',')}`, ['name', 'value'], 20);
                 const value = (name: string): string | undefined => text(rows.find(row => text(row.name) === name)?.value) || undefined;
-                const version = { family: value('glide.buildname'), build: value('glide.war'), buildTag: value('glide.build.tag'), buildDate: value('glide.build.date') };
+                // Not every instance has glide.buildname. The build is named after the family: glide-xanadu-07-02-2024__patch4.
+                const build = value('glide.war')?.replace(/\.zip$/i, '');
+                const named = /^glide-([a-z]+)-/i.exec(value('glide.build.tag') ?? build ?? '')?.[1];
+                const family = value('glide.buildname') ?? (named ? `${named[0].toUpperCase()}${named.slice(1).toLowerCase()}` : undefined);
+                const version = { family, build, buildTag: value('glide.build.tag'), buildDate: value('glide.build.date') };
                 if (Object.values(version).some(Boolean)) result.version = Object.fromEntries(Object.entries(version).filter(([, entry]) => entry));
                 else throw new Error('The instance did not return its version properties.');
             }),

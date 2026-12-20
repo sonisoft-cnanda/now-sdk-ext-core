@@ -209,6 +209,29 @@ describe('TableBehaviorDiscovery', () => {
         expect(calls.find(call => call.table === 'sttrm_state')?.query).not.toContain(id(9));
     });
 
+    it('asks again when the instance puts a read off with 202, instead of reporting the kind as unavailable', async () => {
+        // Seen on a real instance when many reads were sent at once: sys_dictionary and wf_workflow_version answered 202.
+        const { REQUEST_GATE } = await import('../../../../src/sn/table/internal/RequestGate');
+        const delays = REQUEST_GATE.retryDelays;
+        REQUEST_GATE.retryDelays = [0, 0, 0];
+        try {
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            const undisturbed = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
+            const get = jest.mocked(TableAPIRequest.prototype.get);
+            const answer = get.getMockImplementation()!;
+            let putOff = 2;
+            get.mockImplementation((table: string, params: object) => (table === 'sys_script' && putOff-- > 0
+                ? Promise.resolve({ status: 202, bodyObject: {} } as never) : answer(table, params)));
+            const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
+            expect(putOff).toBeLessThan(0);
+            expect(result.categories[0].items.map(item => item.name)).toEqual(['Own']);
+            // The same answer as when nothing was put off.
+            expect(result.categories).toEqual(undisturbed.categories);
+        } finally {
+            REQUEST_GATE.retryDelays = delays;
+        }
+    });
+
     it('lists a record whose sys_id is a name, as some out-of-box UI actions have', async () => {
         // Seen on a real instance: sysverb_query and sysverb_post_update on the global table. A hex-only check
         // failed the whole category as soon as a page reached one.

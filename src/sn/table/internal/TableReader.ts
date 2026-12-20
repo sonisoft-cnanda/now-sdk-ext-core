@@ -1,4 +1,5 @@
 import { TableAPIRequest } from '../../../comm/http/TableAPIRequest';
+import { gatedRead, REQUEST_GATE } from './RequestGate';
 import { isPolicyRefusal } from '../../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../../util/redact';
 import { ServiceNowInstance } from '../../ServiceNowInstance';
@@ -38,8 +39,11 @@ export class TableReader {
     private readonly _api: TableAPIRequest;
     private readonly _reads = new Map<string, Promise<Row[]>>();
 
+    private readonly _instance: ServiceNowInstance;
+
     public constructor(instance: ServiceNowInstance) {
         this._api = new TableAPIRequest(instance);
+        this._instance = instance;
     }
 
     /** Up to `limit` rows. */
@@ -85,16 +89,20 @@ export class TableReader {
     }
 
     private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number): Promise<Row[]> {
-        const response = await this._api.get<{ result: unknown }>(table, {
+        // A few at a time, and a read the instance put off (202) is asked again: see RequestGate.
+        const response = await gatedRead(this._instance, () => this._api.get<{ result: unknown }>(table, {
             sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: limit, sysparm_offset: offset,
             sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', sysparm_no_count: 'true'
-        });
+        }));
         if (response?.status === 401) throw new Error(`Authentication failed (401) while reading ${table}.`);
         if (response?.status !== 200) {
             const status = response?.status;
             throw new TableReadError({
                 code: status === 403 ? 'permission_denied' : status === 404 ? 'not_found' : 'request_failed',
-                message: `Reading ${table} failed (HTTP ${status ?? 'no response'}).`, sourceTable: table
+                message: status === 202
+                    ? `Reading ${table} was put off by the instance (HTTP 202) and did not complete after ${REQUEST_GATE.retryDelays.length} more tries. The instance is busy with this session's other requests; ask again.`
+                    : `Reading ${table} failed (HTTP ${status ?? 'no response'}).`,
+                sourceTable: table
             });
         }
         const rows = response.bodyObject?.result;

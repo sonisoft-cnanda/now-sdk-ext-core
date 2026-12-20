@@ -55,12 +55,18 @@ describe('InstanceOverview', () => {
         expect(overview).toMatchObject({
             instance: { alias: 'dev', url: 'https://dev.example.com' },
             user: { sysId: USER, userName: 'pat.dev', name: 'Pat Developer' },
-            version: { family: 'Xanadu', build: 'glide-xanadu-07-02-2024__patch4.zip', buildTag: 'glide-xanadu-07-02-2024__patch4' },
+            version: { family: 'Xanadu', build: 'glide-xanadu-07-02-2024__patch4', buildTag: 'glide-xanadu-07-02-2024__patch4' },
             application: { sysId: APP, name: 'Acme App', scope: 'x_acme_app' },
             updateSet: { sysId: SET, name: 'Feature work', state: 'in progress', isDefault: false },
             status: 'complete', warnings: []
         });
         expect(overview.version).not.toHaveProperty('buildDate');
+    });
+
+    it('takes the release family from the build name when the instance has no family property', async () => {
+        // Seen on a real instance: no glide.buildname, and glide.war = glide-<family>-<date>__patch<n>-….zip
+        fake.rows.sys_properties = [{ name: 'glide.war', value: 'glide-yokohama-12-18-2024__patch2-03-05-2025_03-10-2025_1514.zip' }];
+        expect((await describeInstance()).version).toEqual({ family: 'Yokohama', build: 'glide-yokohama-12-18-2024__patch2-03-05-2025_03-10-2025_1514' });
     });
 
     it('lists the roles the user holds, once each, sorted, and not a grant that is pending', async () => {
