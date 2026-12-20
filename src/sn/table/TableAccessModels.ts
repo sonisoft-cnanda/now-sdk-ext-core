@@ -5,6 +5,8 @@ export interface TableAccessOptions {
     includeInherited?: boolean;
     /** Also return inactive ACLs, marked `active: false`. Default false. */
     includeInactive?: boolean;
+    /** Also return the rules named `*` and `*.*`, which are for every table. Default true. */
+    includeWildcard?: boolean;
     /**
      * ACL type by name. Default `record`: the other types (ui_page, rest_endpoint, client_callable_script_include,
      * ...) are not about a table's records. `''` or `'*'` returns every type.
@@ -29,8 +31,8 @@ export interface TableAcl {
     type: string;
     active: boolean;
     /**
-     * Role names, sorted; any one of them passes the ACL. Empty when the ACL has none. A role whose name the
-     * session may not read is listed by its sys_id, and `warnings` says so.
+     * Role names, sorted; any one of them passes the ACL. Empty when the ACL has none. A role whose record the
+     * session may not read is listed by its sys_id, and the result's `hiddenRoles` names it.
      */
     roles: string[];
     /** The ACL has a condition. */
@@ -73,7 +75,36 @@ export interface TableAccessResult {
         fieldLevel: number;
         shadowed: number;
     };
+    /**
+     * sys_ids of roles an ACL requires whose record this session may not read, so that they have no name here.
+     * Seen on a real instance as an administrator: one role, required by many ACLs, on seven tables of eight.
+     * The ACLs were read in full; only the name is missing. Absent when every role has a name.
+     */
+    hiddenRoles?: string[];
+    /**
+     * The rules named `*` and `*.*`, which are for every table. Absent when they were not asked for or could not
+     * be read (a warning says so).
+     */
+    wildcard?: TableWildcardAccess;
     /** `complete`, or `partial` when a read was cut short or failed; `warnings` says which. */
     status: 'complete' | 'partial';
     warnings: TableWarning[];
+}
+
+/**
+ * Access controls that are not named for a table. The platform looks for a rule for an operation on the table,
+ * then on each table it extends, then on `*`: a rule here decides only where none of those has one. For a field
+ * it looks for the field on the table and its parents, then `*.<field>`, then `<table>.*`, parents' `.*`, then
+ * `*.*`. That order is the documented one; how a rule with a `deny` decision type on `*` combines with a
+ * table's own rules was not checked on an instance.
+ */
+export interface TableWildcardAccess {
+    /** The ACLs named `*` (table-level) and `*.*` (every field), with `table: '*'`. */
+    acls: TableAcl[];
+    /** Operations with a `*` rule and no table-level rule on the table or a table it extends: the `*` rules decide. */
+    tableOperations: string[];
+    /** Operations with a `*.*` rule and no `<table>.*` rule on the table or a table it extends. */
+    fieldOperations: string[];
+    /** How many more rules are named `*.<field>` or `*.[<type>]`: for one field, or one field type, on every table. Not listed. */
+    others: number;
 }

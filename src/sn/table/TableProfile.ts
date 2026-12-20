@@ -104,10 +104,16 @@ export class TableProfile {
     private async _acls(table: string, reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
         const access = await new TableAccessControls(this._instance, reader).read(table, { includeInactive: options.includeInactive });
         result.acls = access.acls;
+        if (access.wildcard) result.wildcardAcls = access.wildcard;
+        if (access.hiddenRoles) result.hiddenRoles = access.hiddenRoles;
         result.warnings.push(...access.warnings);
         facets.set('acls', {
             ...this._meta('acls'), status: access.status, total: access.counts.total, byTable: access.counts.byTable,
-            summary: { tableLevel: access.counts.tableLevel, fieldLevel: access.counts.fieldLevel, shadowed: access.counts.shadowed },
+            summary: {
+                tableLevel: access.counts.tableLevel, fieldLevel: access.counts.fieldLevel, shadowed: access.counts.shadowed,
+                // Counted apart, like what is on the global table: they are for every table.
+                ...(access.wildcard ? { wildcard: access.wildcard.acls.length + access.wildcard.others } : {})
+            },
             ...(access.status === 'partial' ? { reason: access.warnings.map(warning => warning.message).join(' ') } : {})
         });
     }

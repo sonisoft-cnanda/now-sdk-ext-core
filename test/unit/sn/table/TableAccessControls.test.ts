@@ -27,6 +27,8 @@ const add = (name: string, operation = 'read', roles: string[] = [], extra: Row 
 };
 const read = async (table = 'incident', options = {}): Promise<TableAccessResult> => new TableAccessControls({} as ServiceNowInstance).read(table, options);
 const listed = (result: TableAccessResult): string[] => result.acls.map(entry => `${entry.name}/${entry.operation}`);
+/** The reads for the table and its parents, without the one for the rules named for every table. */
+const chainCalls = () => fake.callsTo('sys_security_acl').filter(call => !call.query.startsWith('name=*'));
 const named = (result: TableAccessResult, name: string, operation = 'read'): TableAcl => result.acls.find(entry => entry.name === name && entry.operation === operation)!;
 /** An instance that ignores one term of every query, as it does for a column it does not have. */
 const ignoring = (term: string): void => {
@@ -79,12 +81,14 @@ describe('TableAccessControls', () => {
             ]);
         });
 
-        it('asks for operation, type and role names by dot-walking, in one ACL read and one role read', async () => {
+        it('asks for operation, type and role names by dot-walking, in one ACL read for the chain and one role read', async () => {
             add('incident', 'read', ['itil']);
             add('task', 'read', ['itil']);
             await read();
-            const [acls] = fake.callsTo('sys_security_acl');
-            expect(fake.callsTo('sys_security_acl')).toHaveLength(1);
+            const [acls, wildcard] = fake.callsTo('sys_security_acl');
+            // The second read is for the rules named for every table.
+            expect(fake.callsTo('sys_security_acl')).toHaveLength(2);
+            expect(wildcard.query).toBe('name=*^ORnameSTARTSWITH*.^active=true^type.name=record^ORDERBYsys_id');
             expect(acls.query).toBe('name=incident^ORnameSTARTSWITHincident.^ORname=task^ORnameSTARTSWITHtask.^active=true^type.name=record^ORDERBYsys_id');
             expect(acls.fields).toEqual(expect.arrayContaining(['sys_id', 'name', 'operation.name', 'type.name', 'active']));
             const roles = fake.callsTo('sys_security_acl_role');
@@ -212,7 +216,7 @@ describe('TableAccessControls', () => {
             expect(all.acls.map(entry => [entry.name, entry.operation, entry.active])).toEqual([
                 ['incident', 'read', true], ['incident', 'write', false], ['task', 'delete', false]
             ]);
-            expect(fake.callsTo('sys_security_acl').map(call => call.query.includes('active=true'))).toEqual([true, false]);
+            expect(chainCalls().map(call => call.query.includes('active=true'))).toEqual([true, false]);
         });
 
         it('checks the active value returned, so an instance that ignores the term cannot make an inactive ACL look active', async () => {
@@ -230,7 +234,7 @@ describe('TableAccessControls', () => {
             expect((await read('incident', { type: '*' })).acls.map(entry => `${entry.name}:${entry.type}`)).toEqual(['incident:record', 'incident:ui_page', 'task.do:rest_endpoint']);
             expect((await read('incident', { type: '' })).acls).toHaveLength(3);
             expect((await read('incident', { type: 'ui_page' })).acls.map(entry => entry.type)).toEqual(['ui_page']);
-            expect(fake.callsTo('sys_security_acl').map(call => call.query.includes('type.name='))).toEqual([true, false, false, true]);
+            expect(chainCalls().map(call => call.query.includes('type.name='))).toEqual([true, false, false, true]);
         });
 
         it('checks the type returned, and does not let an ACL of another type shadow a record ACL', async () => {
@@ -309,14 +313,17 @@ describe('TableAccessControls', () => {
             expect((await read()).acls).toEqual([expect.objectContaining({ name: 'incident', roles: ['itil'] })]);
         });
 
-        it('lists a role whose name the session may not read by its sys_id, and says so', async () => {
+        it('lists a role whose name the session may not read by its sys_id, and names it in hiddenRoles', async () => {
             const row = add('incident', 'read', ['itil', 'security_admin']);
             const hidden = fake.rows.sys_security_acl_role[1];
             delete hidden['sys_user_role.name'];
             const result = await read();
             expect(result.acls).toEqual([expect.objectContaining({ sysId: row.sys_id, roles: [hidden.sys_user_role, 'itil'] })]);
-            expect(result.status).toBe('partial');
-            expect(result.warnings).toEqual([expect.objectContaining({ code: 'permission_denied', sourceTable: 'sys_user_role' })]);
+            expect(result.hiddenRoles).toEqual([hidden.sys_user_role]);
+            // Every ACL was read: a missing name does not make the answer incomplete. On a real instance one such
+            // role marked seven tables in eight as partial.
+            expect(result.status).toBe('complete');
+            expect(result.warnings).toEqual([]);
         });
 
         it('returns the ACLs without roles, partial and with a warning, when the roles cannot be read', async () => {
@@ -406,5 +413,80 @@ describe('TableAccessControls', () => {
         const exact = await read('task');
         expect(exact.acls).toHaveLength(5000);
         expect(exact.status).toBe('complete');
+    });
+
+    describe('rules for every table', () => {
+        it('returns the rules named * and *.*, apart from the table\'s own, with their roles', async () => {
+            add('incident', 'read', ['itil']);
+            add('*', 'read', ['snc_internal']);
+            add('*', 'delete', ['admin'], { decision_type: 'deny' });
+            add('*.*', 'write', ['public']);
+            const result = await read();
+            expect(listed(result)).toEqual(['incident/read']);
+            expect(result.counts.total).toBe(1);
+            expect(result.wildcard!.acls.map(entry => `${entry.name}/${entry.operation}/${entry.roles.join('+')}`)).toEqual(['*/delete/admin', '*/read/snc_internal', '*.*/write/public']);
+            expect(result.wildcard!.acls[0]).toMatchObject({ table: '*', inherited: true, decisionType: 'deny' });
+            expect(result.wildcard!.acls[2]).toMatchObject({ table: '*', field: '*' });
+        });
+
+        it('says which operations they decide: the ones the table and its parents have no rule for', async () => {
+            add('incident', 'read');
+            add('task', 'write');
+            add('incident.*', 'write');
+            for (const operation of ['read', 'write', 'create', 'delete']) add('*', operation);
+            add('*.*', 'write');
+            add('*.*', 'create');
+            const wildcard = (await read()).wildcard!;
+            expect(wildcard.tableOperations).toEqual(['create', 'delete']);
+            expect(wildcard.fieldOperations).toEqual(['create']);
+            expect(wildcard.acls.find(entry => entry.name === '*' && entry.operation === 'read')).toMatchObject({ shadowed: true, shadowedBy: 'incident' });
+            expect(wildcard.acls.find(entry => entry.name === '*' && entry.operation === 'write')).toMatchObject({ shadowed: true, shadowedBy: 'task' });
+            expect(wildcard.acls.find(entry => entry.name === '*.*' && entry.operation === 'write')).toMatchObject({ shadowed: true, shadowedBy: 'incident.*' });
+            expect(wildcard.acls.find(entry => entry.name === '*' && entry.operation === 'delete')!.shadowed).toBe(false);
+        });
+
+        it('does not let an inactive rule of the table stand in front of a * rule', async () => {
+            add('incident', 'read', [], { active: 'false' });
+            add('*', 'read');
+            expect((await read('incident', { includeInactive: true })).wildcard!.tableOperations).toEqual(['read']);
+        });
+
+        it('counts the rules for one field or one field type on every table, and does not list them', async () => {
+            add('*', 'read');
+            add('*.state', 'query_range');
+            add('*.[condition_string]', 'write', [], { decision_type: 'deny' });
+            const wildcard = (await read()).wildcard!;
+            expect(wildcard.acls.map(entry => entry.name)).toEqual(['*']);
+            expect(wildcard.others).toBe(2);
+        });
+
+        it('leaves out a rule of another type, an inactive one, and a row the query should not have returned', async () => {
+            add('*', 'read');
+            add('*', 'read', [], { type: ref('ui_page'), 'type.name': 'ui_page' });
+            add('*', 'write', [], { active: 'false' });
+            ignoring('^active=true');
+            ignoring('^type.name=record');
+            expect((await read()).wildcard!.acls.map(entry => `${entry.operation}:${entry.type}`)).toEqual(['read:record']);
+        });
+
+        it('is left out when not asked for, with one read fewer', async () => {
+            add('*', 'read');
+            const result = await read('incident', { includeWildcard: false });
+            expect(result.wildcard).toBeUndefined();
+            expect(fake.callsTo('sys_security_acl')).toHaveLength(1);
+        });
+
+        it('is absent with a warning when it cannot be read, and the table\'s own rules are still returned', async () => {
+            add('incident', 'read', ['itil']);
+            const get = jest.mocked(TableAPIRequest.prototype.get);
+            const answer = get.getMockImplementation()!;
+            get.mockImplementation((table: string, params: object) => ((params as { sysparm_query?: string }).sysparm_query ?? '').startsWith('name=*')
+                ? Promise.resolve({ status: 403, bodyObject: {} } as never) : answer(table, params));
+            const result = await read();
+            expect(listed(result)).toEqual(['incident/read']);
+            expect(result.wildcard).toBeUndefined();
+            expect(result.status).toBe('partial');
+            expect(result.warnings[0].message).toContain('The rules named * and *.*, which are for every table, are not listed.');
+        });
     });
 });

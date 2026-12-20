@@ -1,5 +1,5 @@
 import type { BehaviorCategory, BehaviorReference } from '../behavior/BehaviorModels';
-import type { TableAcl } from './TableAccessModels';
+import type { TableAcl, TableWildcardAccess } from './TableAccessModels';
 import type { TableFormResult } from './TableFormModels';
 import type { EffectiveColumn, TableIdentity, TableWarning } from './TableModels';
 
@@ -98,6 +98,10 @@ export interface TableProfileResult {
     columns?: EffectiveColumn[];
     behavior?: TableBehaviorSummary[];
     acls?: TableAcl[];
+    /** The rules named `*` and `*.*`, which are for every table, and which operations they decide for this one. */
+    wildcardAcls?: TableWildcardAccess;
+    /** sys_ids of roles an ACL requires that this session may not read by name; such a role is in `roles` by sys_id. */
+    hiddenRoles?: string[];
     form?: TableFormResult;
     /** When this was read, ISO 8601. Nothing here is cached. */
     asOf: string;

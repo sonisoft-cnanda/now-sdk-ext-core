@@ -316,11 +316,21 @@ describe('TableForm', () => {
             expect(codes(result)).toEqual(['sys_ui_form_section:unsupported']);
         });
 
-        it('lists a section the form does not list after the form\'s own, and says so', async () => {
+        it('leaves a section the form does not list off the form, and names it apart', async () => {
+            // Seen on a real instance: change_request has a section record "Advisory Board" and problem one
+            // "Closure Information" that no form lists. Taking a section off a form leaves its record behind.
             fake.rows.sys_ui_form_section = fake.rows.sys_ui_form_section.filter(row => row.sys_ui_section !== NOTES);
             const result = await read();
-            expect(result.sections.map(entry => entry.caption)).toEqual(['', 'Related Records', 'Closure Information', 'Notes']);
-            expect(result.warnings).toEqual([expect.objectContaining({ code: 'unsupported', message: expect.stringContaining('1 section(s)') })]);
+            expect(result.sections.map(entry => entry.caption)).toEqual(['', 'Related Records', 'Closure Information']);
+            expect(result.notOnForm).toEqual([{ sysId: NOTES, caption: 'Notes' }]);
+            expect(result.status).toBe('complete');
+            expect(result.warnings).toEqual([]);
+            // Its fields are not counted as fields of the form, and its elements are not read.
+            expect(result.fieldCount).toBe(result.sections.flatMap(entry => entry.elements).filter(element => element.kind === 'field').length);
+        });
+
+        it('has no such list when every section is on the form', async () => {
+            expect((await read()).notOnForm).toBeUndefined();
         });
 
         it('leaves out a form and a section personalised for one user', async () => {

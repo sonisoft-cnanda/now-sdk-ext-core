@@ -72,6 +72,7 @@ const FILL_ORDER: TableFacetId[] = ['columns', 'business_rules', 'data_policies'
 /** Above this many, the brief lists the table-level access controls and counts the field-level ones. */
 const ACL_BRIEF_LIMIT = 40;
 const CONDITION_WIDTH = 100;
+const HIDDEN_ROLE = /^[0-9a-f]{32}$/;
 const INLINE_CHOICES_WIDTH = 110;
 
 const bytes = (lines: string[]): number => Buffer.byteLength(lines.join('\n'), 'utf8') + 1;
@@ -187,7 +188,8 @@ export class TableProfileText {
         const operation = Math.min(Math.max(...acls.map(acl => acl.operation.length), 5) + 2, 32);
         return acls.map(acl => {
             const notes = [
-                acl.roles.length > 0 ? acl.roles.join(', ') : 'no role required',
+                // A role this user may not read has no name: it is there by sys_id.
+                acl.roles.length > 0 ? acl.roles.map(role => (HIDDEN_ROLE.test(role) ? `a role hidden from this user (${role})` : role)).join(', ') : 'no role required',
                 acl.hasCondition ? 'has a condition' : '',
                 acl.hasScript ? 'has a script' : '',
                 acl.decisionType && acl.decisionType !== 'allow' ? `decision: ${acl.decisionType}` : '',
@@ -289,7 +291,12 @@ export class TableProfileText {
             const brief = !full && profile.acls.length > ACL_BRIEF_LIMIT;
             const listed = brief ? profile.acls.filter(acl => !acl.shadowed && (acl.field === undefined || acl.field === '*')) : profile.acls;
             const rest = profile.acls.length - listed.length;
-            return [title, ...this.acls(listed, full), ...(rest > 0 ? [`  ${rest} more, for single fields or replaced by a nearer one, are not listed: ${wording.show(table, 'acls')}`] : [])];
+            return [
+                title,
+                ...this.acls(listed, full),
+                ...(rest > 0 ? [`  ${rest} more, for single fields or replaced by a nearer one, are not listed: ${wording.show(table, 'acls')}`] : []),
+                ...this.wildcard(profile, full, wording)
+            ];
         }
 
         if (facet.id === 'form')
@@ -358,7 +365,37 @@ export class TableProfileText {
         ];
     }
 
+    /**
+     * The rules named * and *.*. In full, every one. In the brief, only where they decide: an operation for which
+     * neither the table nor a parent has a rule of its own.
+     */
+    private wildcard(profile: TableProfileResult, full: boolean, wording: TableProfileWording): string[] {
+        const wild = profile.wildcardAcls;
+        if (!wild || (wild.acls.length === 0 && wild.others === 0)) return [];
+        const table = profile.table.name;
+        const chain = [table, ...profile.table.ancestors.map(parent => parent.name)].join(' or ');
+        const lines = [`  For every table (rules named * and *.*). One decides only where ${chain} has no rule of its own for the operation:`];
+        const decided = [
+            wild.tableOperations.length ? `the table: ${wild.tableOperations.join(', ')}` : '',
+            wild.fieldOperations.length ? `fields without a rule of their own: ${wild.fieldOperations.join(', ')}` : ''
+        ].filter(Boolean);
+        lines.push(`    ${decided.length ? `They decide here for ${decided.join('; ')}` : `None decides here: ${table} or a parent has a rule for each operation they cover`}.`);
+        const shown = full ? wild.acls : wild.acls.filter(acl => !acl.shadowed);
+        lines.push(...this.acls(shown, full).map(line => `  ${line}`));
+        const hidden = wild.acls.length - shown.length;
+        const more = [hidden > 0 ? `${hidden} not consulted for ${table}` : '', wild.others > 0 ? `${wild.others} named *.<field> or *.[type], for one field or field type on every table` : ''].filter(Boolean);
+        if (more.length) lines.push(`    Not listed: ${more.join('; ')}${hidden > 0 ? `. ${wording.show(table, 'acls')} lists the first` : ''}.`);
+        return lines;
+    }
+
     private form(form: TableFormResult): string[] {
+        const off = form.notOnForm?.length
+            ? [`  Not on the form, though a section record exists (no form lists it): ${form.notOnForm.map(section => section.caption || '(uncaptioned)').join(', ')}`]
+            : [];
+        return [...this.sections(form), ...off];
+    }
+
+    private sections(form: TableFormResult): string[] {
         return form.sections.map((section, index) => {
             const at = (column: string): string =>
                 section.elements
@@ -415,7 +452,7 @@ export class TableProfileText {
                 facet.id === 'columns'
                     ? [`${s.mandatory} mandatory`, `${s.reference} reference`, `${s.withChoices} with choices`]
                     : facet.id === 'acls'
-                      ? [`${s.tableLevel} table-level`, `${s.fieldLevel} field-level`, ...(Number(s.shadowed) > 0 ? [`${s.shadowed} not consulted`] : [])]
+                      ? [`${s.tableLevel} table-level`, `${s.fieldLevel} field-level`, ...(Number(s.shadowed) > 0 ? [`${s.shadowed} not consulted`] : []), ...(Number(s.wildcard) > 0 ? [`${s.wildcard} more for every table (*)`] : [])]
                       : facet.id === 'form'
                         ? [`${s.view}`, `${s.fields} fields`, ...(views(summary.otherViews as string[] | undefined) ? [`other views: ${views(summary.otherViews as string[] | undefined)}`] : [])]
                         : // Defined on `global`, which applies to every table: counted here, listed with --include-global.

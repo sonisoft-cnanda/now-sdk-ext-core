@@ -65,6 +65,12 @@ export interface TableFormResult {
      */
     otherViews: TableFormView[];
     /**
+     * Section records for this table and view that the form does not list, and so does not show: what is left
+     * when a section is taken off a form. Not in `sections`. Absent when there are none, or when the form's list
+     * could not be read.
+     */
+    notOnForm?: Array<{ sysId: string; caption: string }>;
+    /**
      * `partial` when a read failed or was cut short, or the section order is not the form's; `warnings` says
      * which. A view with no sections is a complete answer: its `not_found` warning does not make the result
      * partial.

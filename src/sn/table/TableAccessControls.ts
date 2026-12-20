@@ -1,8 +1,8 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
-import { flag, SYS_ID, TableReader, text } from './internal/TableReader';
+import { flag, Row, SYS_ID, TableReader, text } from './internal/TableReader';
 import { TableHierarchy } from './TableHierarchy';
 import { TableReadError } from './TableReadError';
-import type { TableAccessOptions, TableAccessResult, TableAcl } from './TableAccessModels';
+import type { TableAccessOptions, TableAccessResult, TableAcl, TableWildcardAccess } from './TableAccessModels';
 import type { TableWarning } from './TableModels';
 
 const ACL = 'sys_security_acl';
@@ -115,7 +115,8 @@ export class TableAccessControls {
             a.operation.localeCompare(b.operation) || a.type.localeCompare(b.type) || a.sysId.localeCompare(b.sysId));
 
         this._shadow(acls, depth);
-        await this._roles(acls, warnings);
+        const wildcard = options.includeWildcard === false ? undefined : await this._wildcard(acls, { anyType, type, includeInactive }, warnings);
+        const hiddenRoles = await this._roles([...acls, ...(wildcard?.acls ?? [])], warnings);
 
         const byTable = searched.map((name, index) => ({ table: name, count: acls.filter(acl => acl.table === name).length, inherited: index > 0 }))
             .filter((entry, index) => index === 0 || entry.count > 0);
@@ -130,9 +131,72 @@ export class TableAccessControls {
                 fieldLevel: acls.filter(acl => acl.field !== undefined).length,
                 shadowed: acls.filter(acl => acl.shadowed).length
             },
+            ...(hiddenRoles.length ? { hiddenRoles } : {}),
+            ...(wildcard ? { wildcard } : {}),
             status: warnings.length ? 'partial' : 'complete',
             warnings
         };
+    }
+
+    /**
+     * The rules named `*` and `*.*`, and a count of the other `*.` rules. A table's own rules are the essential
+     * read; these are not: when they cannot be read a warning says so and the result has no `wildcard`.
+     */
+    private async _wildcard(acls: TableAcl[], filter: { anyType: boolean; type: string; includeInactive: boolean }, warnings: TableWarning[]): Promise<TableWildcardAccess | undefined> {
+        const terms = ['name=*^ORnameSTARTSWITH*.'];
+        if (!filter.includeInactive) terms.push('active=true');
+        if (!filter.anyType) terms.push(`type.name=${filter.type}`);
+        let rows: Row[];
+        try {
+            const found = await this._reader.readAll(ACL, terms.join('^'), ACL_FIELDS, { max: MAX_ACLS });
+            if (found.truncated) warnings.push({ code: 'truncated', sourceTable: ACL, message: `More than ${MAX_ACLS} access controls named for every table; that list is incomplete.` });
+            rows = found.rows;
+        } catch (error) {
+            const warning = this._reader.warning(error, ACL);
+            warnings.push({ ...warning, message: `${warning.message} The rules named * and *.*, which are for every table, are not listed.` });
+            return undefined;
+        }
+        const listed: TableAcl[] = [];
+        const seen = new Set<string>();
+        let others = 0;
+        for (const row of rows) {
+            // Checked on the values returned, as for the table's own.
+            const name = text(row.name);
+            const sysId = text(row.sys_id);
+            if (!(name === '*' || name.startsWith('*.')) || !SYS_ID.test(sysId) || seen.has(sysId)) continue;
+            const active = flag(row.active) === true;
+            if (!filter.includeInactive && !active) continue;
+            const typeName = text(row['type.name']);
+            if (!filter.anyType && typeName !== filter.type && (typeName || !text(row.type))) continue;
+            seen.add(sysId);
+            if (name !== '*' && name !== '*.*') {
+                others++;
+                continue;
+            }
+            const adminOverrides = flag(row.admin_overrides);
+            listed.push({
+                sysId, name, table: '*', ...(name === '*.*' ? { field: '*' } : {}), inherited: true,
+                operation: text(row['operation.name']) || text(row.operation), type: typeName || text(row.type), active, roles: [],
+                hasCondition: text(row.condition).trim() !== '', hasScript: text(row.script).trim() !== '',
+                ...(adminOverrides === undefined ? {} : { adminOverrides }),
+                ...(text(row.decision_type) ? { decisionType: text(row.decision_type) } : {}),
+                shadowed: false
+            });
+        }
+        listed.sort((a, b) => rank(a) - rank(b) || a.operation.localeCompare(b.operation) || a.sysId.localeCompare(b.sysId));
+        // Where the chain has an active rule of its own for an operation, the * rule for it is not the one consulted.
+        const covered = (field: string | undefined): Set<string> => new Set(acls.filter(acl => acl.active && acl.field === field).map(acl => `${acl.type}/${acl.operation}`));
+        const tableCovered = covered(undefined);
+        const fieldCovered = covered('*');
+        for (const acl of listed) {
+            const own = (acl.field === undefined ? tableCovered : fieldCovered).has(`${acl.type}/${acl.operation}`);
+            if (own) {
+                acl.shadowed = true;
+                acl.shadowedBy = acls.find(candidate => candidate.active && candidate.field === acl.field && candidate.type === acl.type && candidate.operation === acl.operation)?.name;
+            }
+        }
+        const decided = (field: string | undefined): string[] => [...new Set(listed.filter(acl => acl.active && acl.field === field && !acl.shadowed).map(acl => acl.operation))].sort();
+        return { acls: listed, tableOperations: decided(undefined), fieldOperations: decided('*'), others };
     }
 
     /**
@@ -159,7 +223,7 @@ export class TableAccessControls {
      * Puts the role names on the ACLs. When any part of the read fails every ACL is left with no roles and a
      * warning says they are missing: roles on some ACLs and not others would make the rest look unrestricted.
      */
-    private async _roles(acls: TableAcl[], warnings: TableWarning[]): Promise<void> {
+    private async _roles(acls: TableAcl[], warnings: TableWarning[]): Promise<string[]> {
         const byAcl = new Map<string, Set<string>>(acls.map(acl => [acl.sysId, new Set<string>()]));
         const ids = [...byAcl.keys()];
         const unnamed = new Set<string>();
@@ -183,12 +247,11 @@ export class TableAccessControls {
         } catch (error) {
             const warning = this._reader.warning(error, ACL_ROLE);
             warnings.push({ ...warning, message: `${warning.message} The access controls are listed without their roles: an empty roles list does not mean an ACL has none.` });
-            return;
-        }
-        if (unnamed.size) {
-            warnings.push({ code: 'permission_denied', sourceTable: 'sys_user_role',
-                message: `The names of ${unnamed.size} role(s) could not be read with this session; they are listed by sys_id.` });
+            return [];
         }
         for (const acl of acls) acl.roles = [...byAcl.get(acl.sysId) ?? []].sort((a, b) => a.localeCompare(b));
+        // Not a warning: every ACL was read, and the role is there by sys_id. On a real instance one hidden role
+        // marked the access controls of seven tables in eight as incomplete, which taught a reader to ignore the mark.
+        return [...unnamed].sort();
     }
 }

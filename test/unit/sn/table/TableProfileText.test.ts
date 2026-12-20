@@ -397,6 +397,73 @@ describe('TableProfileText', () => {
         });
     });
 
+    describe('rules for every table, hidden roles and sections no form lists', () => {
+        const withWildcard = () => {
+            const profile = incidentProfile();
+            const base = profile.acls![0];
+            profile.wildcardAcls = {
+                acls: [
+                    { ...base, name: '*', table: '*', inherited: true, operation: 'read', roles: ['snc_internal'], shadowed: true, shadowedBy: 'incident' },
+                    { ...base, name: '*', table: '*', inherited: true, operation: 'delete', roles: ['admin'], shadowed: false, shadowedBy: undefined },
+                    { ...base, name: '*.*', table: '*', field: '*', inherited: true, operation: 'create', roles: [], shadowed: false, shadowedBy: undefined }
+                ],
+                tableOperations: ['delete'],
+                fieldOperations: ['create'],
+                others: 248
+            };
+            Object.assign(profile.facets.find(facet => facet.id === 'acls')!.summary!, { wildcard: 251 });
+            return profile;
+        };
+
+        it('counts the rules for every table apart in the index', () => {
+            expect(block(text({}, withWildcard()), 'WHAT EXISTS')).toMatch(/Access controls +4 .* 251 more for every table \(\*\)/);
+        });
+
+        it('says when a * rule decides, lists the ones that do, and counts the rest', () => {
+            const output = block(text({}, withWildcard()), 'ACCESS CONTROLS');
+            expect(output).toContain('For every table (rules named * and *.*). One decides only where incident or task has no rule of its own for the operation:');
+            expect(output).toContain('They decide here for the table: delete; fields without a rule of their own: create.');
+            expect(output).toMatch(/\* +delete +admin/);
+            expect(output).toMatch(/\*\.\* +create +no role required/);
+            expect(output).not.toMatch(/\* +read +snc_internal/);
+            expect(output).toContain(
+                'Not listed: 1 not consulted for incident; 248 named *.<field> or *.[type], for one field or field type on every table. nex table incident --show acls lists the first.'
+            );
+        });
+
+        it('lists every * rule with --show, with the one that is not consulted marked', () => {
+            expect(text({ show: ['acls'] }, withWildcard())).toMatch(/\* +read +snc_internal · not consulted: incident takes its place/);
+        });
+
+        it('says so when no * rule decides for the table', () => {
+            const profile = withWildcard();
+            profile.wildcardAcls!.acls.forEach(entry => Object.assign(entry, { shadowed: true, shadowedBy: 'incident' }));
+            Object.assign(profile.wildcardAcls!, { tableOperations: [], fieldOperations: [] });
+            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('None decides here: incident or a parent has a rule for each operation they cover.');
+        });
+
+        it('prints nothing about * rules when there are none, or when they were not read', () => {
+            expect(text()).not.toContain('For every table');
+            const none = incidentProfile();
+            none.wildcardAcls = { acls: [], tableOperations: [], fieldOperations: [], others: 0 };
+            expect(text({}, none)).not.toContain('For every table');
+        });
+
+        it('says a role is hidden from the user where it has only a sys_id', () => {
+            const profile = incidentProfile();
+            profile.acls![0].roles = ['b05947ca0a0a0aa700fdef030c6bca07', 'itil'];
+            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('a role hidden from this user (b05947ca0a0a0aa700fdef030c6bca07), itil');
+        });
+
+        it('names a section that has a record and is on no form, apart from the sections', () => {
+            const profile = incidentProfile();
+            profile.form!.notOnForm = [{ sysId: 'c'.repeat(32), caption: 'Advisory Board' }];
+            const output = block(text({}, profile), 'FORM SECTIONS');
+            expect(output).toContain('Not on the form, though a section record exists (no form lists it): Advisory Board');
+            expect(output).not.toMatch(/\d\. Advisory Board/);
+        });
+    });
+
     describe('wording', () => {
         it("names the way to ask for more in the caller's words, wherever the text points onward", () => {
             const tool: TableProfileWording = {

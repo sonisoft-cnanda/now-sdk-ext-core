@@ -151,6 +151,7 @@ export class TableForm {
         const sections: TableFormSection[] = kept.map((row, index) => ({
             sysId: text(row.sys_id), caption: text(row.caption), position: index, elements: elements.bySection.get(text(row.sys_id)) ?? []
         }));
+        const notOnForm = (ordered.unlisted ?? []).map(row => ({ sysId: text(row.sys_id), caption: text(row.caption) }));
         // A view without sections is an answer, not a gap: it is reported, and does not make the result partial.
         const missing: TableWarning[] = !named || !searched || rows.length ? [] : [resolved.keys.length
             ? { code: 'not_found', sourceTable: 'sys_ui_section', message: `View "${resolved.view.name}" has no form sections for ${table} or a table it extends. otherViews lists the views that have some.` }
@@ -163,6 +164,7 @@ export class TableForm {
             sections,
             fieldCount: sections.reduce((count, section) => count + section.elements.filter(element => element.kind === 'field').length, 0),
             otherViews: others.views,
+            ...(notOnForm.length ? { notOnForm } : {}),
             status: warnings.length ? 'partial' : 'complete',
             warnings: [...warnings, ...missing]
         };
@@ -207,7 +209,7 @@ export class TableForm {
      * sys_ui_form_section with a position. Without that list, or when it cannot be read, the uncaptioned section
      * comes first and the others follow by caption, and a warning says the order is not the form's.
      */
-    private async _order(table: string, keys: string[], sections: Row[]): Promise<{ rows: Row[]; warnings: TableWarning[] }> {
+    private async _order(table: string, keys: string[], sections: Row[]): Promise<{ rows: Row[]; unlisted?: Row[]; warnings: TableWarning[] }> {
         const fallback = [...sections].sort((a, b) => Number(Boolean(text(a.caption))) - Number(Boolean(text(b.caption)))
             || text(a.caption).localeCompare(text(b.caption)) || text(a.sys_id).localeCompare(text(b.sys_id)));
         // One section has no order to get wrong, and a table with only its main section often has no form record.
@@ -253,11 +255,11 @@ export class TableForm {
         }
         const at = (row: Row): number => positions.get(text(row.sys_id)) ?? 0;
         const onForm = fallback.filter(row => positions.has(text(row.sys_id))).sort((a, b) => at(a) - at(b));
-        const offForm = fallback.filter(row => !positions.has(text(row.sys_id)));
-        if (offForm.length) {
-            warnings.push({ code: 'unsupported', sourceTable: 'sys_ui_form_section', message: `${offForm.length} section(s) of ${table} for this view are not in the form's list of sections. They are listed last, after the form's own.` });
-        }
-        return { rows: [...onForm, ...offForm], warnings };
+        // A section record of this table and view that the form does not list is not on the form: taking a
+        // section off a form removes it from the list and leaves the record. Seen on a real instance for
+        // change_request (Advisory Board) and problem (Closure Information). It is reported apart, not as a section.
+        const unlisted = fallback.filter(row => !positions.has(text(row.sys_id)));
+        return { rows: onForm, unlisted, warnings };
     }
 
     /**
