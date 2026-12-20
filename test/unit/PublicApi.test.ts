@@ -99,6 +99,11 @@ function exportedNames(): string[] {
         expect(names).not.toContain('TableReader');
     });
 
+    it('exports the instance overview', () => {
+        const names = exportedNames();
+        for (const name of ['InstanceOverview', 'InstanceOverviewResult', 'InstanceOverviewOptions', 'InstanceUser', 'InstanceUpdateSet']) expect(names).toContain(name);
+    });
+
     it('exports the AMB types needed to construct a ScriptTracer', () => {
         const names = exportedNames();
         for (const name of ['AMBClient', 'MessageClientBuilder', 'Channel', 'ChannelListener']) {
