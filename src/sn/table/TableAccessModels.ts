@@ -1,0 +1,79 @@
+import type { TableWarning } from './TableModels';
+
+export interface TableAccessOptions {
+    /** Also return the ACLs named for the tables this one extends. Default true. */
+    includeInherited?: boolean;
+    /** Also return inactive ACLs, marked `active: false`. Default false. */
+    includeInactive?: boolean;
+    /**
+     * ACL type by name. Default `record`: the other types (ui_page, rest_endpoint, client_callable_script_include,
+     * ...) are not about a table's records. `''` or `'*'` returns every type.
+     */
+    type?: string;
+}
+
+/** One access control that applies to a table's records. An index entry: its condition and script are not here. */
+export interface TableAcl {
+    sysId: string;
+    /** As stored: `incident`, `incident.*`, `incident.number`. */
+    name: string;
+    /** The table part of the name: the table the ACL is named for. */
+    table: string;
+    /** The field part of the name: a column name, or `*` for every field. Absent for a table-level ACL. */
+    field?: string;
+    /** True when `table` is an ancestor of the table asked about. */
+    inherited: boolean;
+    /** Operation by name: read, write, create, delete, ... Its sys_id only when the instance returned no name. */
+    operation: string;
+    /** Type by name: record, ... Its sys_id only when the instance returned no name. */
+    type: string;
+    active: boolean;
+    /**
+     * Role names, sorted; any one of them passes the ACL. Empty when the ACL has none. A role whose name the
+     * session may not read is listed by its sys_id, and `warnings` says so.
+     */
+    roles: string[];
+    /** The ACL has a condition. */
+    hasCondition: boolean;
+    /**
+     * The ACL has a script. The platform runs it whether or not `advanced` is set (KB0685247): advanced only shows
+     * it on the form.
+     */
+    hasScript: boolean;
+    adminOverrides?: boolean;
+    /** `allow` or `deny`, as stored. Absent on a release without decision types. */
+    decisionType?: string;
+    /**
+     * For an inherited ACL: true when a nearer table in the chain has an active ACL of the same type for the same
+     * operation and the same field (or both table-level), so this one is not the one consulted. Always false for
+     * the table's own ACLs.
+     */
+    shadowed: boolean;
+    /** The name of the nearest ACL that shadows it (`incident.number`), when shadowed. */
+    shadowedBy?: string;
+}
+
+/** The access controls named for a table and for the tables it extends. */
+export interface TableAccessResult {
+    table: string;
+    /** The table and its ancestors, nearest first, as searched. */
+    searched: string[];
+    /**
+     * The table's own ACLs first, then each ancestor's. Within a table: table-level, then `*`, then fields by
+     * name; then by operation.
+     */
+    acls: TableAcl[];
+    counts: {
+        total: number;
+        /** ACLs per table they are named for, the table itself first; an ancestor with none is left out. */
+        byTable: Array<{ table: string; count: number; inherited: boolean }>;
+        /** The name is exactly a table name. */
+        tableLevel: number;
+        /** The name is `table.field` or `table.*`. */
+        fieldLevel: number;
+        shadowed: number;
+    };
+    /** `complete`, or `partial` when a read was cut short or failed; `warnings` says which. */
+    status: 'complete' | 'partial';
+    warnings: TableWarning[];
+}
