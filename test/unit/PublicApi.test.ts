@@ -93,6 +93,7 @@ function exportedNames(): string[] {
     it('exports the table hierarchy reader and its contracts, and keeps its reader internal', () => {
         const names = exportedNames();
         for (const name of ['TableHierarchy', 'TableIdentity', 'TableRef', 'TableAccess', 'TableDisplayField', 'TableWarning', 'TableReadError', 'isTableReadError']) expect(names).toContain(name);
+        for (const name of ['EffectiveSchema', 'EffectiveSchemaResult', 'EffectiveSchemaOptions', 'EffectiveColumn', 'ColumnChoices', 'ColumnDefault']) expect(names).toContain(name);
         expect(names).not.toContain('TableReader');
     });
 

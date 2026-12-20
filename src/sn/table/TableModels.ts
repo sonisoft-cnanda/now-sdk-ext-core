@@ -59,3 +59,86 @@ export interface TableIdentity extends TableRef {
     /** Parts that could not be read. The table and its ancestors are never partial: failing those throws. */
     warnings: TableWarning[];
 }
+
+/** One value of a choice list, as stored and as shown. */
+export interface ColumnChoice {
+    value: string;
+    label: string;
+}
+
+/** The choice list that applies to a column on a table. */
+export interface ColumnChoices {
+    /** Active choices in the requested language. */
+    count: number;
+    /** The table whose list applies: the nearest table in the chain that has one for this column. */
+    table: string;
+    /** In order. Present when the list is no longer than `inlineChoices`; ask for the list itself otherwise. */
+    values?: ColumnChoice[];
+}
+
+/** A column's default. A dynamic default is reported as stored and is never evaluated. */
+export interface ColumnDefault {
+    value: string;
+    /** True for a dynamic default (`use_dynamic_default`) and for a `javascript:` expression. */
+    dynamic: boolean;
+    /** The table whose dictionary entry or override supplies it. */
+    from: string;
+    source: 'dictionary' | 'override';
+}
+
+/** A column a record of the table has, with the values that apply on that table. */
+export interface EffectiveColumn {
+    name: string;
+    label: string;
+    /** Internal type: string, integer, reference, glide_date_time, ... */
+    type: string;
+    maxLength?: number;
+    mandatory: boolean;
+    readOnly: boolean;
+    /** False when the dictionary entry is inactive. */
+    active: boolean;
+    /** For a reference column, the table it points to. */
+    reference?: string;
+    /** The table whose dictionary defines the column. */
+    definedOn: string;
+    /** True when `definedOn` is an ancestor of the table asked about. */
+    inherited: boolean;
+    /** The nearest table whose dictionary override changes the default, mandatory or read-only setting. */
+    overriddenOn?: string;
+    default?: ColumnDefault;
+    choices?: ColumnChoices;
+    /** Short help shown under the field, when the instance has one. */
+    hint?: string;
+    /** A platform column present on every table (`sys_id`, `sys_created_on`, ...). */
+    system: boolean;
+}
+
+export interface EffectiveSchemaOptions {
+    /** Language of labels and choices. Default `en`. */
+    language?: string;
+    /** Choice lists up to this length are returned with their values. Default 12; 0 returns counts only. */
+    inlineChoices?: number;
+    /** Leave out the columns inherited from ancestors. Default false. */
+    ownOnly?: boolean;
+}
+
+/** Every column a record of the table has: its own and the ones it inherits. */
+export interface EffectiveSchemaResult {
+    table: TableRef;
+    /** The tables it extends, nearest first. */
+    ancestors: TableRef[];
+    /** The table's own columns first, then each ancestor's, by name within a table. */
+    columns: EffectiveColumn[];
+    counts: {
+        total: number;
+        /** Columns per defining table, the table itself first. */
+        byTable: Array<{ table: string; count: number; inherited: boolean }>;
+        mandatory: number;
+        reference: number;
+        withChoices: number;
+        system: number;
+    };
+    /** `complete`, or `partial` when a read was cut short or failed; `warnings` says which. */
+    status: 'complete' | 'partial';
+    warnings: TableWarning[];
+}

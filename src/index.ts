@@ -152,6 +152,7 @@ export * from './sn/security/UserImpersonation.js';
 export * from './sn/security/VisibilityCheck.js';
 export * from './sn/syslog/SyslogReader.js';
 export * from './sn/syslog/SyslogRecord.js';
+export * from './sn/table/EffectiveSchema.js';
 export * from './sn/table/TableHierarchy.js';
 export * from './sn/table/TableModels.js';
 export * from './sn/table/TableReadError.js';

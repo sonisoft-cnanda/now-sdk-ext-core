@@ -127,9 +127,12 @@ export class TableHierarchy {
         const candidates: Array<TableDisplayField & { depth: number }> = [];
         const collect = async (source: 'dictionary' | 'override', sourceTable: string, query: string): Promise<void> => {
             try {
-                for (const row of await this._reader.read(sourceTable, query, ['name', 'element'], 100)) {
+                // The marker is checked on the value returned, not only in the query: an instance ignores a query
+                // term on a column it does not have, and every row in the chain would then look marked.
+                const marker = source === 'override' ? 'display_override' : 'display';
+                for (const row of await this._reader.read(sourceTable, query, ['name', 'element', marker], 200)) {
                     const depth = names.indexOf(text(row.name));
-                    if (depth >= 0 && text(row.element)) candidates.push({ depth, name: text(row.element), source, table: text(row.name) });
+                    if (depth >= 0 && text(row.element) && flag(row[marker]) === true) candidates.push({ depth, name: text(row.element), source, table: text(row.name) });
                 }
             } catch (error) {
                 warnings.push(this._reader.warning(error, sourceTable));
