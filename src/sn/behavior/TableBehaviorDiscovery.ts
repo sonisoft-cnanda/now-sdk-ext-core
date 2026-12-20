@@ -35,6 +35,14 @@ const SOURCES: Record<BehaviorCategory, Source[]> = {
         { table: 'sttrm_model', target: 'table_name', exact: true, fields: split('table_name,state_field,condition,conditions,read_roles,write_roles,advanced_security') }
     ]
 };
+/** Tables read along with a kind's own, without any detail being asked for. */
+const RELATED: Partial<Record<BehaviorCategory, string[]>> = {
+    ui_actions: ['sys_ui_action_role', 'sys_ui_action_view'],
+    ui_policies: ['sys_ui_policy_action'],
+    data_policies: ['sys_data_policy_rule'],
+    flows: ['sys_hub_flow'],
+    state_models: ['sys_state_transition', 'sttrm_state', 'sttrm_state_transition', 'sttrm_transition_condition', 'sttrm_transition_condition_field']
+};
 const EXTRA: Record<string, Source> = {
     subflow: { table: 'sys_hub_flow', target: '', fields: split('type,internal_name,status'), scripts: [] },
     action: { table: 'sys_hub_action_type_definition', target: '', fields: split('internal_name,status'), scripts: [] },
@@ -74,6 +82,20 @@ export class TableBehaviorDiscovery {
      */
     public constructor(private readonly _instance: ServiceNowInstance, private readonly _reader?: TableReader) {}
 
+    /**
+     * The metadata tables discovery reads for these categories when no detail is asked for: each kind's source
+     * table and the related tables read with it. For a caller that shares a reader and wants their column
+     * inventories read ahead in one batch. A table missing from this list is still read correctly, one lookup
+     * at a time.
+     */
+    public static sourceTables(categories: BehaviorCategory[] = [...BEHAVIOR_CATEGORIES], options: { includeInactive?: boolean } = {}): string[] {
+        const tables = categories.flatMap(category => [
+            ...SOURCES[category].map(source => source.table).filter(table => table !== 'sys_hub_trigger_instance_v2' || options.includeInactive === true),
+            ...(RELATED[category] ?? [])
+        ]);
+        return [...new Set(tables)];
+    }
+
     /** Discover active, applicable configuration; request optional detail without an extra call. */
     public async discoverTableBehavior(table: string, options: TableBehaviorOptions = {}): Promise<TableBehaviorResult> {
         return new Reader(this._instance, options, this._reader).discover(table, options);
@@ -91,6 +113,7 @@ class Reader {
     private readonly _instance: ServiceNowInstance;
     private readonly _schemas = new Map<string, Promise<Set<string>>>();
     private readonly _tables: TableHierarchy;
+    private readonly _shared?: TableReader;
     private readonly _reads = new Map<string, Promise<Row[]>>();
     private readonly _details: BehaviorDetail[];
     private readonly _maxBytes: number;
@@ -101,6 +124,7 @@ class Reader {
 
     constructor(instance: ServiceNowInstance, options: BehaviorDetailOptions, reader?: TableReader) {
         this._api = new TableAPIRequest(instance);
+        this._shared = reader;
         this._tables = new TableHierarchy(instance, reader);
         this._instance = instance;
         this._details = [...new Set(options.details ?? [])];
@@ -336,6 +360,10 @@ class Reader {
     }
 
     private async _loadFields(table: string): Promise<Set<string>> {
+        // Read ahead in one batch by a caller that shares its reader (see TableReader.prime). The guard is the
+        // same either way: no query is sent with a term on a column the table does not have.
+        const primed = this._shared?.inventory(table);
+        if (primed) return primed;
         const hierarchy = await this._hierarchy(table);
         const rows = await this._read('sys_dictionary', `nameIN${hierarchy.join(',')}^elementISNOTEMPTY`, ['element'], 2001);
         if (rows.length > 2000) throw this._unsupported(table, 'Metadata field inventory exceeds supported bound.');

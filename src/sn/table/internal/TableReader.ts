@@ -35,9 +35,13 @@ const FATAL = /401|authentication|unauthorized|session|csrf|token|stale|ECONNREF
  * connection failure are rethrown; anything else becomes a TableReadError the caller can turn into a warning.
  * An empty result always means the instance returned no rows, never that the read failed.
  */
+/** More levels than any table hierarchy has; a guard against a loop in the data. */
+const MAX_DEPTH = 25;
+
 export class TableReader {
     private readonly _api: TableAPIRequest;
     private readonly _reads = new Map<string, Promise<Row[]>>();
+    private readonly _inventories = new Map<string, Set<string>>();
 
     private readonly _instance: ServiceNowInstance;
 
@@ -77,6 +81,83 @@ export class TableReader {
         // Exactly `max` rows read: one more row decides whether anything was left behind.
         const next = await this.read(table, ordered, ['sys_id'], 1, max);
         return { rows, truncated: next.length > 0 };
+    }
+
+    /**
+     * Read the column names of several tables ahead, in a few requests: one or two for where each table sits,
+     * one for the dictionary of all of them. `inventory` then answers from memory.
+     *
+     * A reader that is about to query twenty metadata tables, and checks before each query that the table has
+     * the column it filters on, otherwise spends two or three requests per table finding out: thirty of the
+     * fifty-seven a table profile made on a real instance.
+     *
+     * A table that is not found, or whose columns could not all be read, is left out, so the caller's own
+     * lookup still runs for it and reports the failure as it always did. Only a policy refusal or a lost session
+     * is thrown.
+     */
+    public async prime(tables: string[]): Promise<void> {
+        const wanted = [...new Set(tables)].filter(name => TABLE_NAME.test(name) && !this._inventories.has(name));
+        if (!wanted.length) return;
+        try {
+            // Where each table sits: the tables asked for, then their parents, level by level.
+            const byId = new Map<string, Row>();
+            const byName = new Map<string, Row>();
+            const keep = (rows: Row[]): void => {
+                for (const row of rows) {
+                    if (SYS_ID.test(text(row.sys_id)) && TABLE_NAME.test(text(row.name))) {
+                        byId.set(text(row.sys_id), row);
+                        byName.set(text(row.name), row);
+                    }
+                }
+            };
+            keep(await this.read('sys_db_object', `nameIN${wanted.join(',')}`, ['sys_id', 'name', 'super_class'], wanted.length + 1));
+            for (let level = 0; level < MAX_DEPTH; level++) {
+                const parents = [...new Set([...byId.values()].map(row => text(row.super_class)).filter(id => SYS_ID.test(id) && !byId.has(id)))];
+                if (!parents.length) break;
+                const before = byId.size;
+                keep(await this.read('sys_db_object', `sys_idIN${parents.join(',')}`, ['sys_id', 'name', 'super_class'], parents.length + 1));
+                if (byId.size === before) break;
+            }
+            const chain = (name: string): string[] | undefined => {
+                const names: string[] = [];
+                let row = byName.get(name);
+                while (row && names.length <= MAX_DEPTH) {
+                    names.push(text(row.name));
+                    const parent = text(row.super_class);
+                    if (!parent) return names;
+                    row = byId.get(parent);
+                }
+                // A parent that was not returned: the chain is not known, so neither are the columns.
+                return undefined;
+            };
+            const chains = new Map(wanted.map(name => [name, chain(name)] as const).filter((entry): entry is readonly [string, string[]] => entry[1] !== undefined));
+            const all = [...new Set([...chains.values()].flat())];
+            if (!all.length) return;
+            const dictionary = await this.readAll('sys_dictionary', `nameIN${all.join(',')}^elementISNOTEMPTY`, ['name', 'element'], { pageSize: 2000, max: 20000 });
+            if (dictionary.truncated) return;
+            const own = new Map<string, Set<string>>();
+            for (const row of dictionary.rows) {
+                const name = text(row.name);
+                const element = text(row.element);
+                // Checked on the values returned: only a row for a table that was asked about counts.
+                if (!all.includes(name) || !element) continue;
+                if (!own.has(name)) own.set(name, new Set());
+                own.get(name).add(element);
+            }
+            for (const [name, names] of chains) {
+                const fields = new Set<string>(['sys_id']);
+                for (const ancestor of names) for (const element of own.get(ancestor) ?? []) fields.add(element);
+                this._inventories.set(name, fields);
+            }
+        } catch (error) {
+            // Throws for a refusal or a lost session. Anything else: nothing is primed, and each table's own lookup reports it.
+            this.warning(error, 'sys_dictionary');
+        }
+    }
+
+    /** The column names of a table read ahead with `prime`, its inherited ones included; undefined when it was not. */
+    public inventory(table: string): Set<string> | undefined {
+        return this._inventories.get(table);
     }
 
     /** The warning for a failed read, or a rethrow when the failure is not one to carry on from. */

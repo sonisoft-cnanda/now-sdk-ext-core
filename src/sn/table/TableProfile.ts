@@ -131,6 +131,9 @@ export class TableProfile {
         // and each needs three to ten requests in a row: asked for together they were thirty-odd requests end to
         // end, which on a real instance was four to six seconds of a six-second answer. They share this profile's
         // reader, so the table's hierarchy is still read once.
+        // The behaviour reader checks, before it queries a metadata table, that the table has the column it filters
+        // on. Read those column lists ahead, all at once: one at a time they were thirty requests of fifty-seven.
+        await reader.prime(TableBehaviorDiscovery.sourceTables(categories, { includeInactive: options.includeInactive }));
         const discovery = new TableBehaviorDiscovery(this._instance, reader);
         const [sections, global]: [TableBehaviorResult[], GlobalCounts] = await Promise.all([
             Promise.all(categories.map(category => discovery.discoverTableBehavior(table, {

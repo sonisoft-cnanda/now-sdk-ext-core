@@ -338,14 +338,17 @@ describe('TableProfile', () => {
         }
         const profile = await run;
         expect(profile.facets).toHaveLength(11);
-        // Four reads at a time (see RequestGate), so 57 requests cannot take fewer than fifteen waves. One after
-        // another per kind, as it was, took thirty-two.
-        expect(waves).toBeLessThanOrEqual(17);
+        // Four reads at a time (see RequestGate). One kind after another, and a column lookup per metadata
+        // table, as it was, took thirty-two waves.
+        expect(waves).toBeLessThanOrEqual(11);
     });
 
     it('stays within a bounded number of requests for a table with one ancestor', async () => {
         await describeTable();
-        expect(fake.calls.length).toBeLessThanOrEqual(60);
+        // 57 before the column lists of the metadata tables were read in one batch.
+        expect(fake.calls.length).toBeLessThanOrEqual(35);
+        // One dictionary read for all the metadata tables, not one each.
+        expect(fake.callsTo('sys_dictionary').filter(call => call.query.includes('sys_script')).length).toBe(1);
     });
 
     it('marks a kind with more items than it read as a lower bound', async () => {

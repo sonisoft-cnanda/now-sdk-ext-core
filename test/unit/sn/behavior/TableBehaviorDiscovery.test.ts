@@ -209,6 +209,52 @@ describe('TableBehaviorDiscovery', () => {
         expect(calls.find(call => call.table === 'sttrm_state')?.query).not.toContain(id(9));
     });
 
+    describe('with a shared reader whose column lists were read ahead', () => {
+        const shared = async (categories: Parameters<typeof TableBehaviorDiscovery.sourceTables>[0]): Promise<TableBehaviorDiscovery> => {
+            const { TableReader } = await import('../../../../src/sn/table/internal/TableReader');
+            const instance = {} as ServiceNowInstance;
+            const reader = new TableReader(instance);
+            await reader.prime(TableBehaviorDiscovery.sourceTables(categories));
+            return new TableBehaviorDiscovery(instance, reader);
+        };
+
+        it('names the source table of each kind and the tables read with it', () => {
+            expect(TableBehaviorDiscovery.sourceTables(['business_rules'])).toEqual(['sys_script']);
+            expect(TableBehaviorDiscovery.sourceTables(['ui_actions'])).toEqual(['sys_ui_action', 'sys_ui_action_role', 'sys_ui_action_view']);
+            expect(TableBehaviorDiscovery.sourceTables(['flows'])).toEqual(['sys_flow_record_trigger', 'sys_hub_flow']);
+            expect(TableBehaviorDiscovery.sourceTables(['flows'], { includeInactive: true })).toContain('sys_hub_trigger_instance_v2');
+            expect(new Set(TableBehaviorDiscovery.sourceTables()).size).toBe(TableBehaviorDiscovery.sourceTables().length);
+        });
+
+        it('returns the same answer as without, and looks no column list up again', async () => {
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            rows.sys_ui_action = [{ sys_id: id(2), table: 'incident', name: 'Resolve', active: 'true' }];
+            rows.sys_ui_action_role = [{ sys_id: id(3), sys_ui_action: id(2), sys_user_role: id(4) }];
+            const categories = ['business_rules', 'ui_actions'] as const;
+            const plain = await discovery.discoverTableBehavior('incident', { categories: [...categories] });
+            const primed = await shared([...categories]);
+            calls = [];
+            const result = await primed.discoverTableBehavior('incident', { categories: [...categories] });
+            expect(result.categories).toEqual(plain.categories);
+            expect(calls.filter(call => call.table === 'sys_dictionary')).toHaveLength(0);
+        });
+
+        it('still refuses to query a table that lacks the column it filters on', async () => {
+            rows.sys_dictionary = rows.sys_dictionary.filter(row => !(row.name === 'sys_script' && row.element === 'collection'));
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true' }];
+            const result = await (await shared(['business_rules'])).discoverTableBehavior('incident', { categories: ['business_rules'] });
+            expect(result.categories[0].items).toHaveLength(0);
+            expect(JSON.stringify(result.categories[0].warnings)).toContain('collection');
+            expect(calls.filter(call => call.table === 'sys_script')).toHaveLength(0);
+        });
+
+        it('falls back to its own lookup for a table that was not read ahead', async () => {
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            const result = await (await shared(['ui_actions'])).discoverTableBehavior('incident', { categories: ['business_rules'] });
+            expect(result.categories[0].items.map(item => item.name)).toEqual(['Own']);
+        });
+    });
+
     it('asks again when the instance puts a read off with 202, instead of reporting the kind as unavailable', async () => {
         // Seen on a real instance when many reads were sent at once: sys_dictionary and wf_workflow_version answered 202.
         const { REQUEST_GATE } = await import('../../../../src/sn/table/internal/RequestGate');
