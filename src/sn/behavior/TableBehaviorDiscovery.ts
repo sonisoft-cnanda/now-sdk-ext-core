@@ -5,6 +5,8 @@ import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { FlowManager } from '../flow/FlowManager';
+import { TableHierarchy } from '../table/TableHierarchy';
+import { isTableReadError } from '../table/TableReadError';
 import {
     BEHAVIOR_CATEGORIES, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
     BehaviorDependency, BehaviorDetail, BehaviorDetailOptions, BehaviorDetailsResult,
@@ -74,6 +76,7 @@ class Reader {
     private _flowManager?: FlowManager;
     private readonly _instance: ServiceNowInstance;
     private readonly _schemas = new Map<string, Promise<Set<string>>>();
+    private readonly _tables: TableHierarchy;
     private readonly _reads = new Map<string, Promise<Row[]>>();
     private readonly _details: BehaviorDetail[];
     private readonly _maxBytes: number;
@@ -84,6 +87,7 @@ class Reader {
 
     constructor(instance: ServiceNowInstance, options: BehaviorDetailOptions) {
         this._api = new TableAPIRequest(instance);
+        this._tables = new TableHierarchy(instance);
         this._instance = instance;
         this._details = [...new Set(options.details ?? [])];
         if (this._details.some(value => !DETAIL_NAMES.includes(value))) throw new Error('Unknown behavior detail. Use scripts, definitions, dependencies.');
@@ -296,23 +300,14 @@ class Reader {
         return item;
     }
 
+    /** The table and its ancestors, the table first: the one hierarchy walk in core (sn/table/TableHierarchy). */
     private async _hierarchy(table: string): Promise<string[]> {
-        const names: string[] = [];
-        const visited = new Set<string>();
-        let query = `name=${table}`;
-        for (let depth = 0; depth < 32; depth++) {
-            const rows = await this._read('sys_db_object', query, ['sys_id', 'name', 'super_class'], 1);
-            if (!rows.length) throw new ReadFailure({ code: 'not_found', message: `Table hierarchy not found or inaccessible for ${table}.` });
-            const row = rows[0];
-            const name = string(row.name);
-            if (!TABLE_NAME.test(name) || visited.has(name)) throw new ReadFailure({ code: 'malformed_response', message: `Invalid or cyclic table hierarchy for ${table}.` });
-            visited.add(name); names.push(name);
-            const parent = string(row.super_class);
-            if (!parent) return names;
-            if (!SYS_ID.test(parent)) throw new ReadFailure({ code: 'malformed_response', message: `Invalid parent reference for ${name}.` });
-            query = `sys_id=${parent}`;
+        try {
+            return await this._tables.names(table);
+        } catch (error) {
+            if (isTableReadError(error)) throw new ReadFailure(error.warning);
+            throw error;
         }
-        throw new ReadFailure({ code: 'malformed_response', message: 'Table hierarchy exceeds 32 levels.' });
     }
 
     private _fields(table: string): Promise<Set<string>> {

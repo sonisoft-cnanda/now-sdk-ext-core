@@ -90,6 +90,12 @@ function exportedNames(): string[] {
         for (const name of ['TableBehaviorDiscovery', 'BEHAVIOR_CATEGORIES', 'TableBehaviorOptions', 'TableBehaviorResult', 'BehaviorReference', 'BehaviorDetailsResult']) expect(names).toContain(name);
     });
 
+    it('exports the table hierarchy reader and its contracts, and keeps its reader internal', () => {
+        const names = exportedNames();
+        for (const name of ['TableHierarchy', 'TableIdentity', 'TableRef', 'TableAccess', 'TableDisplayField', 'TableWarning', 'TableReadError', 'isTableReadError']) expect(names).toContain(name);
+        expect(names).not.toContain('TableReader');
+    });
+
     it('exports the AMB types needed to construct a ScriptTracer', () => {
         const names = exportedNames();
         for (const name of ['AMBClient', 'MessageClientBuilder', 'Channel', 'ChannelListener']) {
