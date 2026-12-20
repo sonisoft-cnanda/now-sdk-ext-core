@@ -1,0 +1,96 @@
+import type { BehaviorCategory, BehaviorReference } from '../behavior/BehaviorModels';
+import type { TableAcl } from './TableAccessModels';
+import type { TableFormResult } from './TableFormModels';
+import type { EffectiveColumn, TableIdentity, TableWarning } from './TableModels';
+
+/** A kind of thing configured on a table. */
+export type TableFacetId = 'columns' | BehaviorCategory | 'acls' | 'form';
+
+/**
+ * Where a kind of thing takes effect. `server`: on every write or read of the record, whatever made it (a form,
+ * the REST or SOAP API, an import, a script). `form`: only when a person works in a form or list in the browser;
+ * an API call or an import never meets it. `n/a`: it is structure, not behaviour.
+ */
+export type TableFacetRuns = 'server' | 'form' | 'n/a';
+
+/** One line of the index: how many of a kind exist for the table, and where they are defined. */
+export interface TableFacet {
+    id: TableFacetId;
+    title: string;
+    runs: TableFacetRuns;
+    /**
+     * `complete`: `total` is the number that exist. `partial`: some were read; `reason` says what is missing.
+     * `unavailable`: nothing could be read, `total` is absent, and `reason` says why. Never read an unavailable
+     * facet as zero.
+     */
+    status: 'complete' | 'partial' | 'unavailable';
+    total?: number;
+    /** True when more exist than were read; `total` is then a lower bound. */
+    atLeast?: boolean;
+    /** How many are defined on each table, the table itself first. `global` appears as a table. */
+    byTable: Array<{ table: string; count: number; inherited: boolean }>;
+    /** A few facts about the kind as a whole: mandatory columns, field-level ACLs, the form's view. */
+    summary?: Record<string, number | string | string[]>;
+    reason?: string;
+}
+
+/** A business rule, policy, script, action, flow or workflow on the table, reduced to what decides its effect. */
+export interface TableBehaviorSummary {
+    category: BehaviorCategory;
+    name: string;
+    /** The table it is defined on; `global` for one that applies to every table. */
+    table: string;
+    inherited: boolean;
+    active: boolean;
+    /** What `getBehaviorDetails` takes to return its scripts and full definition. */
+    reference: BehaviorReference;
+    /**
+     * Per category, as stored on the instance:
+     * - business_rules: `when`, `order`, `operations`, `condition`, `scriptCondition`, `aborts`
+     * - data_policies: `conditions`, `reverseIfFalse`, `enforceUi`, `applyImportSet`, `applySoap`, `fields`
+     * - ui_policies: `conditions`, `onLoad`, `reverseIfFalse`, `view`, `global`, `runScripts`, `fields`
+     * - client_scripts: `type`, `field`, `uiType`, `view`, `global`
+     * - ui_actions: `actionName`, `condition`, `client`, `form`, `list`
+     * - flows: `trigger`, `condition`, `on`
+     * - workflows: `condition`
+     * - state_models: `stateField`
+     * A policy's `fields` holds `{field, mandatory, readOnly, visible}` with the stored `true`, `false` or `ignore`.
+     */
+    summary: Record<string, unknown>;
+}
+
+export interface TableProfileOptions {
+    /** The kinds to read. Default: every kind. A kind left out is absent from the result, not zero. */
+    facets?: TableFacetId[];
+    /** Form view by name. Default: the Default view. */
+    view?: string;
+    /** Language of labels and choices. Default `en`. */
+    language?: string;
+    /** Choice lists up to this length come with their values. Default 12. */
+    inlineChoices?: number;
+    /** Also return inactive rules, policies, scripts and access controls. Default false. */
+    includeInactive?: boolean;
+    /** Count the table's records. Default true. One request; needs read access to the table's data. */
+    records?: boolean;
+}
+
+/**
+ * Everything configured on a table: an index of every kind of thing, and the things themselves at summary depth.
+ * Script bodies are never included; a `reference` names what to ask the detail readers for.
+ */
+export interface TableProfileResult {
+    table: TableIdentity;
+    /** How many records the table holds. Absent when not asked for or not readable (see `warnings`). */
+    records?: number;
+    /** The index, in a fixed order: columns, then what runs on the server, then what runs only in a form. */
+    facets: TableFacet[];
+    columns?: EffectiveColumn[];
+    behavior?: TableBehaviorSummary[];
+    acls?: TableAcl[];
+    form?: TableFormResult;
+    /** When this was read, ISO 8601. Nothing here is cached. */
+    asOf: string;
+    /** `partial` when any facet is partial or unavailable, or any warning was raised. */
+    status: 'complete' | 'partial';
+    warnings: TableWarning[];
+}

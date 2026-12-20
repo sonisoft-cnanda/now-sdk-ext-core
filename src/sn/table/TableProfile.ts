@@ -1,0 +1,259 @@
+import { AggregateQuery } from '../aggregate/AggregateQuery';
+import type { BehaviorCategory, BehaviorCategoryResult, BehaviorItem, TableBehaviorResult } from '../behavior/BehaviorModels';
+import { BEHAVIOR_CATEGORIES } from '../behavior/BehaviorModels';
+import { TableBehaviorDiscovery } from '../behavior/TableBehaviorDiscovery';
+import { isPolicyRefusal } from '../../policy/PolicyRefusal';
+import { stripSecretsFromError } from '../../util/redact';
+import { ServiceNowInstance } from '../ServiceNowInstance';
+import { EffectiveSchema } from './EffectiveSchema';
+import { flag, TableReader, text } from './internal/TableReader';
+import { TableAccessControls } from './TableAccessControls';
+import { TableForm } from './TableForm';
+import { TableHierarchy } from './TableHierarchy';
+import type { TableWarning } from './TableModels';
+import type { TableBehaviorSummary, TableFacet, TableFacetId, TableFacetRuns, TableProfileOptions, TableProfileResult } from './TableProfileModels';
+
+/** The index order: structure, then what runs on the server, then what runs only in a form. */
+const FACETS: Array<{ id: TableFacetId; title: string; runs: TableFacetRuns }> = [
+    { id: 'columns', title: 'Columns', runs: 'n/a' },
+    { id: 'business_rules', title: 'Business rules', runs: 'server' },
+    { id: 'data_policies', title: 'Data policies', runs: 'server' },
+    { id: 'acls', title: 'Access controls', runs: 'server' },
+    { id: 'flows', title: 'Flows', runs: 'server' },
+    { id: 'workflows', title: 'Workflows (legacy)', runs: 'server' },
+    { id: 'ui_policies', title: 'UI policies', runs: 'form' },
+    { id: 'client_scripts', title: 'Client scripts', runs: 'form' },
+    { id: 'ui_actions', title: 'UI actions', runs: 'form' },
+    { id: 'form', title: 'Form sections', runs: 'form' },
+    // Whether a state model is enforced on the server depends on the model; it is listed without a claim.
+    { id: 'state_models', title: 'State models', runs: 'n/a' }
+];
+const BEHAVIOR_LIMIT = 200;
+const BEHAVIOR_BYTES = 1_048_576;
+const WHEN_ORDER = ['before', 'after', 'async', 'async_always', 'display'];
+const isBehavior = (id: TableFacetId): id is BehaviorCategory => (BEHAVIOR_CATEGORIES as readonly string[]).includes(id);
+const set = (target: Record<string, unknown>, key: string, value: unknown): void => {
+    if (value !== undefined && value !== '' && !(Array.isArray(value) && value.length === 0)) target[key] = value;
+};
+
+/**
+ * Everything configured on a table, in one call: its place in the hierarchy, every column a record has, and the
+ * business rules, policies, access controls, flows, scripts, actions and form that act on it, with the table
+ * each is defined on.
+ *
+ * An agent asked about a table reads one part of it and stops, because each reader answers completely for its
+ * own part and says nothing about the others. This composes them, so that the first answer about a table shows
+ * what exists.
+ *
+ * Read-only. Each part degrades on its own: a part that cannot be read is `unavailable` with the reason, and is
+ * never reported as empty. Only the table itself failing to resolve throws.
+ */
+export class TableProfile {
+    private readonly _instance: ServiceNowInstance;
+
+    public constructor(instance: ServiceNowInstance) {
+        this._instance = instance;
+    }
+
+    public async describe(table: string, options: TableProfileOptions = {}): Promise<TableProfileResult> {
+        const wanted = new Set<TableFacetId>(options.facets ?? FACETS.map(facet => facet.id));
+        // One reader for every part: the hierarchy is read once however many parts walk it.
+        const reader = new TableReader(this._instance);
+        const identity = await new TableHierarchy(this._instance, reader).resolve(table);
+        const warnings: TableWarning[] = [...identity.warnings];
+        const facets = new Map<TableFacetId, TableFacet>();
+        const result: TableProfileResult = { table: identity, facets: [], asOf: new Date().toISOString(), status: 'complete', warnings };
+        const unavailable = (id: TableFacetId, error: unknown, sourceTable?: string): void => {
+            // Rethrows a policy refusal and a lost session: nothing read after those would be trustworthy.
+            const warning = reader.warning(error, sourceTable);
+            facets.set(id, { ...this._meta(id), status: 'unavailable', byTable: [], reason: warning.message });
+        };
+        const categories = [...wanted].filter(isBehavior);
+
+        await Promise.all([
+            wanted.has('columns') ? this._columns(table, reader, options, result, facets).catch(error => unavailable('columns', error, 'sys_dictionary')) : undefined,
+            wanted.has('acls') ? this._acls(table, reader, options, result, facets).catch(error => unavailable('acls', error, 'sys_security_acl')) : undefined,
+            wanted.has('form') ? this._form(table, reader, options, result, facets).catch(error => unavailable('form', error, 'sys_ui_section')) : undefined,
+            categories.length ? this._behavior(table, categories, options, result, facets).catch(error => { for (const category of categories) unavailable(category, error); }) : undefined,
+            options.records === false ? undefined : this._records(table, result, warnings)
+        ]);
+
+        result.facets = FACETS.filter(facet => facets.has(facet.id)).map(facet => facets.get(facet.id));
+        if (warnings.length || result.facets.some(facet => facet.status !== 'complete')) result.status = 'partial';
+        return result;
+    }
+
+    private _meta(id: TableFacetId): { id: TableFacetId; title: string; runs: TableFacetRuns } {
+        return FACETS.find(facet => facet.id === id);
+    }
+
+    private async _columns(table: string, reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
+        const schema = await new EffectiveSchema(this._instance, reader).read(table, { language: options.language, inlineChoices: options.inlineChoices });
+        result.columns = schema.columns;
+        result.warnings.push(...schema.warnings);
+        facets.set('columns', {
+            ...this._meta('columns'), status: schema.status, total: schema.counts.total, byTable: schema.counts.byTable,
+            summary: { mandatory: schema.counts.mandatory, reference: schema.counts.reference, withChoices: schema.counts.withChoices, system: schema.counts.system },
+            ...(schema.status === 'partial' ? { reason: schema.warnings.map(warning => warning.message).join(' ') } : {})
+        });
+    }
+
+    private async _acls(table: string, reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
+        const access = await new TableAccessControls(this._instance, reader).read(table, { includeInactive: options.includeInactive });
+        result.acls = access.acls;
+        result.warnings.push(...access.warnings);
+        facets.set('acls', {
+            ...this._meta('acls'), status: access.status, total: access.counts.total, byTable: access.counts.byTable,
+            summary: { tableLevel: access.counts.tableLevel, fieldLevel: access.counts.fieldLevel, shadowed: access.counts.shadowed },
+            ...(access.status === 'partial' ? { reason: access.warnings.map(warning => warning.message).join(' ') } : {})
+        });
+    }
+
+    private async _form(table: string, reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
+        const form = await new TableForm(this._instance, reader).read(table, { view: options.view });
+        result.form = form;
+        // A view with no sections is a complete answer; only a failed or cut-off read makes the profile partial.
+        if (form.status === 'partial') result.warnings.push(...form.warnings);
+        facets.set('form', {
+            ...this._meta('form'), status: form.status, total: form.sections.length,
+            byTable: form.sections.length ? [{ table: form.sectionsFrom, count: form.sections.length, inherited: form.inherited }] : [],
+            summary: { view: form.view.title, fields: form.fieldCount, otherViews: form.otherViews.map(view => view.title || view.name) },
+            ...(form.status === 'partial' ? { reason: form.warnings.map(warning => warning.message).join(' ') } : {})
+        });
+    }
+
+    private async _behavior(table: string, categories: BehaviorCategory[], options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
+        const behavior: TableBehaviorResult = await new TableBehaviorDiscovery(this._instance).discoverTableBehavior(table, {
+            categories, includeInactive: options.includeInactive, limit: BEHAVIOR_LIMIT, maxBytes: BEHAVIOR_BYTES
+        });
+        const chain = [table, ...behavior.ancestors];
+        const depth = (name: string): number => (chain.indexOf(name) === -1 ? chain.length : chain.indexOf(name));
+        const summaries: TableBehaviorSummary[] = [];
+        for (const category of behavior.categories) {
+            const items = category.items.map(item => this._summarise(category.category, item, table));
+            items.sort((a, b) => this._order(a) - this._order(b) || depth(a.table) - depth(b.table) || a.name.localeCompare(b.name));
+            summaries.push(...items);
+            facets.set(category.category, this._behaviorFacet(category, items, category.items, chain));
+        }
+        result.behavior = summaries;
+    }
+
+    private _behaviorFacet(category: BehaviorCategoryResult, items: TableBehaviorSummary[], raw: BehaviorItem[], chain: string[]): TableFacet {
+        const meta = this._meta(category.category);
+        // What went wrong, said once: the category's own warnings, then what its items reported.
+        const messages = [...new Set([...category.warnings, ...raw.flatMap(item => item.warnings)].map(warning => warning.message))];
+        const reason = messages.slice(0, 3).join(' ') + (messages.length > 3 ? ` (and ${messages.length - 3} more)` : '');
+        // A read that failed and returned nothing is not "none exist": the discovery reports it as partial with no
+        // items, which would print as a zero.
+        const failed = category.warnings.some(warning => warning.code !== 'truncated' && warning.code !== 'missing_fields' && warning.code !== 'unresolved');
+        if (category.status === 'unavailable' || category.status === 'failed' || (failed && items.length === 0)) {
+            return { ...meta, status: 'unavailable', byTable: [], reason: reason || 'This kind could not be read.' };
+        }
+        const tables = [...new Set([...chain, ...items.map(item => item.table)])];
+        const byTable = tables.map((name, index) => ({ table: name, count: items.filter(item => item.table === name).length, inherited: index > 0 }))
+            .filter((entry, index) => index === 0 || entry.count > 0);
+        const more = Boolean(category.nextCursor);
+        const explained = [more ? `More than ${items.length} exist; the first ${items.length} were read.` : '', reason].filter(Boolean).join(' ');
+        return {
+            ...meta, status: more || category.status === 'partial' ? 'partial' : 'complete', total: items.length, byTable,
+            ...(more ? { atLeast: true } : {}),
+            ...(explained ? { reason: explained } : {})
+        };
+    }
+
+    /** Business rules in the order they run: before, after, async, display, then by their order number. */
+    private _order(item: TableBehaviorSummary): number {
+        if (item.category !== 'business_rules') return 0;
+        const when = WHEN_ORDER.indexOf(typeof item.summary.when === 'string' ? item.summary.when : '');
+        return (when === -1 ? WHEN_ORDER.length : when) * 1_000_000 + (typeof item.summary.order === 'number' ? item.summary.order : 0);
+    }
+
+    private _summarise(category: BehaviorCategory, item: BehaviorItem, table: string): TableBehaviorSummary {
+        const config = item.configuration;
+        const summary: Record<string, unknown> = {};
+        const on = (name: string): boolean | undefined => flag(config[name]);
+        const fields = (): Array<Record<string, string>> => (item.related ?? []).map(related => {
+            const entry: Record<string, string> = {};
+            set(entry, 'field', text(related.configuration.field));
+            set(entry, 'mandatory', text(related.configuration.mandatory));
+            // The instance calls a read-only field "disabled".
+            set(entry, 'readOnly', text(related.configuration.disabled));
+            set(entry, 'visible', text(related.configuration.visible));
+            return entry;
+        }).filter(entry => entry.field);
+        switch (category) {
+            case 'business_rules': {
+                set(summary, 'when', text(config.when));
+                const order = Number(text(config.order));
+                if (Number.isFinite(order) && text(config.order) !== '') summary.order = order;
+                set(summary, 'operations', ['insert', 'update', 'delete', 'query'].filter(operation => on(`action_${operation}`) === true));
+                set(summary, 'condition', text(config.filter_condition));
+                set(summary, 'scriptCondition', text(config.condition));
+                if (on('abort_action') === true) summary.aborts = true;
+                break;
+            }
+            case 'data_policies': {
+                set(summary, 'conditions', text(config.conditions));
+                for (const [key, name] of [['reverseIfFalse', 'reverse_if_false'], ['enforceUi', 'enforce_ui'], ['applyImportSet', 'apply_import_set'], ['applySoap', 'apply_soap']] as const) {
+                    if (on(name) !== undefined) summary[key] = on(name);
+                }
+                set(summary, 'fields', fields());
+                break;
+            }
+            case 'ui_policies': {
+                set(summary, 'conditions', text(config.conditions));
+                for (const [key, name] of [['onLoad', 'on_load'], ['reverseIfFalse', 'reverse_if_false'], ['global', 'global'], ['runScripts', 'run_scripts']] as const) {
+                    if (on(name) !== undefined) summary[key] = on(name);
+                }
+                set(summary, 'view', text(config.view));
+                set(summary, 'fields', fields());
+                break;
+            }
+            case 'client_scripts': {
+                set(summary, 'type', text(config.type));
+                set(summary, 'field', text(config.field));
+                set(summary, 'uiType', text(config.ui_type));
+                set(summary, 'view', text(config.view));
+                if (on('global') !== undefined) summary.global = on('global');
+                break;
+            }
+            case 'ui_actions': {
+                set(summary, 'actionName', text(config.action_name));
+                set(summary, 'condition', text(config.condition));
+                if (on('client') !== undefined) summary.client = on('client');
+                set(summary, 'form', [['button', 'form_button'], ['link', 'form_link'], ['context menu', 'form_context_menu']].filter(([, name]) => on(name) === true).map(([label]) => label));
+                set(summary, 'list', [['button', 'list_button'], ['link', 'list_link'], ['context menu', 'list_context_menu'], ['banner button', 'list_banner_button'], ['choice', 'list_choice']]
+                    .filter(([, name]) => on(name) === true).map(([label]) => label));
+                break;
+            }
+            case 'flows': {
+                set(summary, 'trigger', text(config.trigger_type) || text(config.type));
+                set(summary, 'condition', text(config.condition) || text(config.conditions));
+                set(summary, 'on', ['insert', 'update', 'delete'].filter(operation => on(`on_${operation}`) === true));
+                break;
+            }
+            case 'workflows': {
+                set(summary, 'condition', text(config.condition));
+                break;
+            }
+            case 'state_models': {
+                set(summary, 'stateField', text(config.state_field));
+                break;
+            }
+        }
+        const definedOn = item.table || table;
+        return { category, name: item.name, table: definedOn, inherited: item.inherited ?? definedOn !== table, active: item.active !== false, reference: item.reference, summary };
+    }
+
+    /** How many records the table holds. A table whose data this user cannot read is a warning, not a failure. */
+    private async _records(table: string, result: TableProfileResult, warnings: TableWarning[]): Promise<void> {
+        try {
+            const records: number = await new AggregateQuery(this._instance).count({ table });
+            result.records = records;
+        } catch (error) {
+            if (isPolicyRefusal(error)) throw error;
+            const clean: unknown = stripSecretsFromError(error);
+            warnings.push({ code: 'request_failed', sourceTable: table, message: `The records of ${table} could not be counted${clean instanceof Error && /Status: 403/.test(clean.message) ? ': this user may not read them' : ''}.` });
+        }
+    }
+}

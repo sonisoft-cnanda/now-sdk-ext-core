@@ -94,6 +94,8 @@ function exportedNames(): string[] {
         const names = exportedNames();
         for (const name of ['TableHierarchy', 'TableIdentity', 'TableRef', 'TableAccess', 'TableDisplayField', 'TableWarning', 'TableReadError', 'isTableReadError']) expect(names).toContain(name);
         for (const name of ['EffectiveSchema', 'EffectiveSchemaResult', 'EffectiveSchemaOptions', 'EffectiveColumn', 'ColumnChoices', 'ColumnDefault']) expect(names).toContain(name);
+        for (const name of ['TableAccessControls', 'TableAccessResult', 'TableAcl', 'TableForm', 'TableFormResult', 'TableFormSection', 'TableFormElement']) expect(names).toContain(name);
+        for (const name of ['TableProfile', 'TableProfileResult', 'TableProfileOptions', 'TableFacet', 'TableFacetId', 'TableBehaviorSummary']) expect(names).toContain(name);
         expect(names).not.toContain('TableReader');
     });
 

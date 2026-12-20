@@ -64,9 +64,11 @@ export class TableReader {
         const ordered = `${query}${query ? '^' : ''}ORDERBYsys_id`;
         const rows: Row[] = [];
         for (let offset = 0; offset < max; offset += pageSize) {
-            const page = await this.read(table, ordered, selected, Math.min(pageSize, max - offset), offset);
+            // The last page may be shorter than pageSize when max is not a multiple of it: compare with what was asked for.
+            const size = Math.min(pageSize, max - offset);
+            const page = await this.read(table, ordered, selected, size, offset);
             rows.push(...page);
-            if (page.length < pageSize) return { rows, truncated: false };
+            if (page.length < size) return { rows, truncated: false };
         }
         // Exactly `max` rows read: one more row decides whether anything was left behind.
         const next = await this.read(table, ordered, ['sys_id'], 1, max);

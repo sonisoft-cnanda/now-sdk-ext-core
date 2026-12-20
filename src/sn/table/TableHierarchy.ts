@@ -30,7 +30,8 @@ export class TableHierarchy {
      * would make every inherited thing look absent.
      */
     public async chain(table: string): Promise<Row[]> {
-        if (!TABLE_NAME.test(table)) throw new TableReadError({ code: 'not_found', message: `"${table}" is not a table name.` });
+        // typeof first: a RegExp tests the string 'undefined' for a missing argument, which is a valid name.
+        if (typeof table !== 'string' || !TABLE_NAME.test(table)) throw new TableReadError({ code: 'not_found', message: `"${String(table)}" is not a table name.` });
         const chain: Row[] = [];
         const seen = new Set<string>();
         let query = `name=${table}`;
