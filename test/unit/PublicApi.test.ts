@@ -99,6 +99,11 @@ function exportedNames(): string[] {
         expect(names).not.toContain('TableReader');
     });
 
+    it('exports the text renderer of a table profile', () => {
+        const names = exportedNames();
+        for (const name of ['TableProfileText', 'TableProfileWording', 'TableProfileTextOptions', 'TableProfileNext', 'PLAIN_WORDING', 'TABLE_PROFILE_TEXT_BYTES']) expect(names).toContain(name);
+    });
+
     it('exports the instance overview', () => {
         const names = exportedNames();
         for (const name of ['InstanceOverview', 'InstanceOverviewResult', 'InstanceOverviewOptions', 'InstanceUser', 'InstanceUpdateSet']) expect(names).toContain(name);

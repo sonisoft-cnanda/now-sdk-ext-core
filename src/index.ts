@@ -163,6 +163,7 @@ export * from './sn/table/TableHierarchy.js';
 export * from './sn/table/TableModels.js';
 export * from './sn/table/TableProfile.js';
 export * from './sn/table/TableProfileModels.js';
+export * from './sn/table/TableProfileText.js';
 export * from './sn/table/TableReadError.js';
 export * from './sn/task/TaskModels.js';
 export * from './sn/task/TaskOperations.js';
