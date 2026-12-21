@@ -556,6 +556,44 @@ describe('WorkflowManager - Unit Tests', () => {
             expect(mockRequestHandler.put).toHaveBeenCalledTimes(1);
         });
 
+        it('references an activity by its name, as the type says it can', async () => {
+            // "The id or name" was documented; only the id and the index were looked up.
+            mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('wf-300', 'Named'));
+            mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('ver-300', 'Named'));
+            mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('act-begin', 'Begin'));
+            mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('act-end', 'End'));
+            mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('trans-1'));
+
+            const result = await wfManager.createCompleteWorkflow({
+                name: 'Named', table: 'incident',
+                activities: [{ name: 'Begin' }, { name: 'End' }],
+                transitions: [{ from: 'Begin', to: 'End' }]
+            });
+
+            expect(result.transitionSysIds).toEqual(['trans-1']);
+            // The map a caller gets back holds ids and indexes only: one entry per activity here.
+            expect(result.activitySysIds).toEqual({ '0': 'act-begin', '1': 'act-end' });
+        });
+
+        it('refuses a name that two activities share, and one that no activity has', async () => {
+            for (const [transition, message] of [
+                [{ from: 'Approve', to: '2' }, "Transition 'from' activity 'Approve' is the name of 2 activities; give the activity an id and use that"],
+                [{ from: '0', to: 'Nothing' }, "Transition 'to' activity 'Nothing' not found in activity map"]
+            ] as const) {
+                mockRequestHandler.post.mockReset();
+                mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('wf-400', 'Dup'));
+                mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('ver-400', 'Dup'));
+                mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('act-1', 'Approve'));
+                mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('act-2', 'Approve'));
+                mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('act-3', 'End'));
+                await expect(wfManager.createCompleteWorkflow({
+                    name: 'Dup', table: 'incident',
+                    activities: [{ name: 'Approve' }, { name: 'Approve' }, { name: 'End' }],
+                    transitions: [transition]
+                })).rejects.toThrow(message);
+            }
+        });
+
         it('should reference activities by index when no id is provided', async () => {
             // Mock: createWorkflow
             mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse('wf-300', 'Index WF'));
