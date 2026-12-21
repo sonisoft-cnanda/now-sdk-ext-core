@@ -341,9 +341,21 @@ describe('ColumnWriter.removeColumn', () => {
         await expect(writer.removeColumn(TABLE, COLUMN, options())).rejects.toBe(state.refusal);
     });
 
-    it('reports the choices and choice set left behind', async () => {
-        state.leftChoices = [{ sys_id: '0'.repeat(31) + '4' }, { sys_id: '0'.repeat(31) + '5' }];
+    it('refuses a column that has choices of its own, before anything is posted', async () => {
+        // Seen on a real instance: the platform kept the choices, and afterwards no command could remove them.
+        state.leftChoices = [{ sys_id: '0'.repeat(31) + '4', name: TABLE, element: COLUMN }, { sys_id: '0'.repeat(31) + '5', name: TABLE, element: COLUMN }];
+        const error = await refused('column_has_choices');
+        expect(error.detail).toEqual({ table: TABLE, field: COLUMN, records: 2 });
+    });
+
+    it('does not trust choice rows that are for another column', async () => {
+        state.leftChoices = [{ sys_id: '0'.repeat(31) + '4', name: TABLE, element: 'another' }];
+        await refused('evidence_unavailable');
+    });
+
+    it('removes the column with its choices acknowledged, and reports the choices and choice set left behind', async () => {
+        state.leftChoices = [{ sys_id: '0'.repeat(31) + '4', name: TABLE, element: COLUMN }, { sys_id: '0'.repeat(31) + '5', name: TABLE, element: COLUMN }];
         state.leftChoiceSet = [{ sys_id: '0'.repeat(31) + '6' }];
-        expect((await writer.removeColumn(TABLE, COLUMN, options())).leftovers).toMatchObject({ choices: 2, choiceSet: '0'.repeat(31) + '6' });
+        expect((await writer.removeColumn(TABLE, COLUMN, options({ acknowledgeOrphanChoices: true }))).leftovers).toMatchObject({ choices: 2, choiceSet: '0'.repeat(31) + '6' });
     });
 });

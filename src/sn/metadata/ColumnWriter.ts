@@ -279,6 +279,14 @@ export class ColumnWriter {
                 if (found.length && options.acknowledgeDependentDeletes !== true) {
                     throw new MetadataScopeError('column_has_dependents', { table, field: column, records: found.length });
                 }
+                // The platform keeps a column's choices when it deletes the column, and afterwards the choice
+                // commands refuse them because the column is not there. Seen on a real instance: one choice and
+                // its choice set were left with nothing that could remove them. So they are counted before.
+                const ownChoices = await reader.rows('sys_choice', `name=${table}^element=${column}`, 'sys_id,name,element');
+                if (ownChoices.some(row => row.name !== table || row.element !== column)) throw new MetadataScopeError('evidence_unavailable');
+                if (ownChoices.length && options.acknowledgeOrphanChoices !== true) {
+                    throw new MetadataScopeError('column_has_choices', { table, field: column, records: ownChoices.length });
+                }
                 return { records, clientScripts, policyActions };
             };
             const { clientScripts, policyActions } = await gates();
