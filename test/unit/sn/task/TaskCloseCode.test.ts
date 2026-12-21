@@ -20,6 +20,7 @@ beforeEach(() => {
             { name: 'incident', element: 'close_code', column_label: 'Resolution code', internal_type: 'string', max_length: '40', mandatory: 'false', read_only: 'false', active: 'true', choice: '1' },
             { name: 'task', element: 'close_notes', column_label: 'Resolution notes', internal_type: 'string', max_length: '4000', mandatory: 'false', read_only: 'false', active: 'true', choice: '0' }
         ],
+        incident: [{ sys_id: INCIDENT, number: 'INC0010001', state: '2' }],
         sys_dictionary_override: [], sys_documentation: [],
         sys_choice: [choice('Known error', 'Known error', 1), choice('Resolved by caller', 'Resolved – Fixed by Caller', 2), choice('Workaround provided', 'Resolved – Workaround Applied', 3)]
     });
@@ -48,7 +49,8 @@ describe('the close code of a resolve or close', () => {
     it('does not look the list up when no close code is given', async () => {
         await tasks().resolveIncident({ sysId: INCIDENT, resolutionNotes: 'Fixed' });
         expect(sent()).toEqual({ state: '6', close_notes: 'Fixed' });
-        expect(fake.calls).toHaveLength(0);
+        // One read: the incident's current state.
+        expect(fake.calls.map(call => call.table)).toEqual(['incident']);
     });
 
     it('sends the value as given when the list cannot be read', async () => {
@@ -66,6 +68,38 @@ describe('the close code of a resolve or close', () => {
         fake.rows.sys_dictionary[0].choice = '2';
         await new TaskOperations({} as ServiceNowInstance).resolveIncident({ sysId: INCIDENT, resolutionNotes: 'Fixed', closeCode: 'Free text' });
         expect(sent().close_code).toBe('Free text');
+    });
+
+    describe('the state the incident is in', () => {
+        it.each([['6', 'Resolved'], ['7', 'Closed'], ['8', 'Canceled']])('refuses to resolve an incident in state %s (%s), and writes nothing', async (state, name) => {
+            // Resolving a closed incident used to reopen it to Resolved.
+            fake.rows.incident[0].state = state;
+            await expect(tasks().resolveIncident({ sysId: INCIDENT, resolutionNotes: 'Fixed' })).rejects.toThrow(`Incident INC0010001 is already ${name} (state ${state}); it was not changed.`);
+            expect(put).not.toHaveBeenCalled();
+        });
+
+        it('closes a resolved incident, and refuses one that is closed or canceled', async () => {
+            fake.rows.incident[0].state = '6';
+            await tasks().closeIncident({ sysId: INCIDENT, closeNotes: 'Done' });
+            expect(sent()).toEqual({ state: '7', close_notes: 'Done' });
+            put.mockClear();
+            fake.rows.incident[0].state = '7';
+            await expect(tasks().closeIncident({ sysId: INCIDENT, closeNotes: 'Done' })).rejects.toThrow('is already Closed (state 7)');
+            expect(put).not.toHaveBeenCalled();
+        });
+
+        it('refuses a sys_id no incident has, and one that is not a sys_id', async () => {
+            fake.rows.incident = [];
+            await expect(tasks().resolveIncident({ sysId: INCIDENT, resolutionNotes: 'Fixed' })).rejects.toThrow(`No incident with sys_id ${INCIDENT}.`);
+            await expect(tasks().resolveIncident({ sysId: 'abc^ORactive=true', resolutionNotes: 'Fixed' })).rejects.toThrow('is not a sys_id');
+            expect(put).not.toHaveBeenCalled();
+        });
+
+        it('goes ahead when the state cannot be read: the check is a guard', async () => {
+            fake.failures.incident = 403;
+            await tasks().resolveIncident({ sysId: INCIDENT, resolutionNotes: 'Fixed' });
+            expect(sent()).toEqual({ state: '6', close_notes: 'Fixed' });
+        });
     });
 
     it('lets a policy refusal through', async () => {
