@@ -444,6 +444,94 @@ describe('ScriptSync - Unit Tests', () => {
         });
     });
 
+    describe('which record a pull or push is about', () => {
+        const rule = (sysId: string, extra: Record<string, unknown> = {}) => ({ sys_id: sysId, name: 'Set priority', script: `// ${sysId}`, ...extra });
+        const options = { scriptName: 'Set priority', scriptType: 'sys_script', filePath: '/tmp/Set priority.sys_script.js' };
+        const A = 'a'.repeat(32);
+        const B = 'b'.repeat(32);
+
+        it('refuses a push when two records share the name, writes nothing, and lists them', async () => {
+            // The instance decided which of the two came back first, and a push overwrote that one.
+            mockRequestHandler.get.mockResolvedValue(createMockResponse([
+                rule(A, { collection: 'incident', sys_scope: { link: 'x', value: 'global' }, active: 'true', sys_updated_on: '2026-01-02 03:04:05' }),
+                rule(B, { collection: 'change_request', active: 'false' })
+            ]));
+            const result = await scriptSync.pushScript(options);
+            expect(result.success).toBe(false);
+            expect(result.error).toBe('Ambiguous name');
+            expect(result.message).toContain(`2 records in sys_script are named 'Set priority'. Nothing was read or written.`);
+            expect(result.message).toContain(`${A}, ${B}`);
+            expect(result.matches).toEqual([
+                { sysId: A, table: 'incident', scope: 'global', active: true, updatedOn: '2026-01-02 03:04:05' },
+                { sysId: B, table: 'change_request', active: false }
+            ]);
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('refuses a pull the same way, and does not write the file', async () => {
+            mockRequestHandler.get.mockResolvedValue(createMockResponse([rule(A), rule(B)]));
+            const result = await scriptSync.pullScript(options);
+            expect(result.success).toBe(false);
+            expect(result.matches).toHaveLength(2);
+            expect(mockWriteFileSync).not.toHaveBeenCalled();
+        });
+
+        it('asks for more than one row, in a fixed order, so that a second record is seen', async () => {
+            mockRequestHandler.get.mockResolvedValue(createMockResponse([rule(A)]));
+            await scriptSync.pushScript(options);
+            const request = mockRequestHandler.get.mock.calls[0][0] as { query?: Record<string, unknown> };
+            expect(JSON.stringify(request)).toContain('name=Set priority^ORDERBYsys_id');
+            expect(JSON.stringify(request)).not.toMatch(/"sysparm_limit":1[,}]/);
+        });
+
+        it('says "more than 5" and lists five when there are more', async () => {
+            mockRequestHandler.get.mockResolvedValue(createMockResponse(Array.from({ length: 6 }, (_unused, index) => rule(String(index).repeat(32)))));
+            const result = await scriptSync.pushScript(options);
+            expect(result.message).toContain(`More than 5 records in sys_script are named 'Set priority'`);
+            expect(result.matches).toHaveLength(5);
+        });
+
+        it('updates the record named by sys_id, whatever else shares its name', async () => {
+            mockRequestHandler.get.mockResolvedValue(createMockResponse([rule(B)]));
+            mockRequestHandler.put.mockResolvedValue(createMockResponse(rule(B)));
+            const result = await scriptSync.pushScript({ ...options, sysId: B });
+            expect(result).toMatchObject({ success: true, sysId: B });
+            expect(JSON.stringify(mockRequestHandler.get.mock.calls[0][0])).toContain(`sys_id=${B}`);
+            expect(JSON.stringify(mockRequestHandler.put.mock.calls[0][0])).toContain(B);
+        });
+
+        it('does not take a row for another record as the one asked for by sys_id', async () => {
+            mockRequestHandler.get.mockResolvedValue(createMockResponse([rule(A)]));
+            const result = await scriptSync.pushScript({ ...options, sysId: B });
+            expect(result).toMatchObject({ success: false, error: 'Script not found' });
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('does not take a row with another name as a match, whatever the query returned', async () => {
+            // An instance that ignored the query term would return some other record first.
+            mockRequestHandler.get.mockResolvedValue(createMockResponse([{ sys_id: A, name: 'Something else', script: 'x' }]));
+            const result = await scriptSync.pushScript(options);
+            expect(result).toMatchObject({ success: false, error: 'Script not found' });
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it.each([['a caret', 'Set^ORactive=true'], ['a line break', 'Set\npriority'], ['nothing', '']])('refuses a name with %s before asking the instance', async (_label, name) => {
+            const result = await scriptSync.pushScript({ ...options, scriptName: name });
+            expect(result).toMatchObject({ success: false, error: 'Unsafe name' });
+            expect(result.message).toContain('Name the record by its sys_id');
+            expect(mockRequestHandler.get).not.toHaveBeenCalled();
+            const pulled = await scriptSync.pullScript({ ...options, scriptName: name });
+            expect(pulled.success).toBe(false);
+            expect(mockRequestHandler.get).not.toHaveBeenCalled();
+        });
+
+        it('refuses a sys_id that is not one before asking the instance', async () => {
+            const result = await scriptSync.pushScript({ ...options, sysId: 'abc^ORactive=true' });
+            expect(result).toMatchObject({ success: false, error: 'Invalid sys_id' });
+            expect(mockRequestHandler.get).not.toHaveBeenCalled();
+        });
+    });
+
     describe('syncAllScripts', () => {
         it('should sync all valid files in a directory', async () => {
             const files = [

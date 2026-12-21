@@ -7,21 +7,29 @@ import { ServiceNowRequest } from "../../comm/http/ServiceNowRequest";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { IHttpResponse } from "../../comm/http/IHttpResponse";
 import {
+    ParsedFileName,
     SCRIPT_TYPES,
+    ScriptMatch,
+    ScriptRecord,
+    ScriptRecordListResponse,
     ScriptTypeConfig,
-    SyncScriptOptions,
-    SyncResult,
     SyncAllOptions,
     SyncAllResult,
-    ParsedFileName,
-    ScriptRecord,
-    ScriptRecordListResponse
+    SyncResult,
+    SyncScriptOptions,
 } from './ScriptSyncModels';
 
 /**
  * ScriptSync provides bidirectional synchronization between local files
  * and ServiceNow script records (Script Includes, Business Rules, etc.).
  */
+/** A sys_id as stored: nearly always 32 hexadecimal characters, sometimes a name. Safe in a query and in a path. */
+const RECORD_ID = /^[A-Za-z0-9_]{1,32}$/;
+/** In an encoded query `^` starts a new term, and a line break ends the query. */
+const UNSAFE_NAME = /[\^\r\n]/;
+/** How many records of one name are listed when the name is ambiguous. */
+const MATCH_LIMIT = 5;
+
 export class ScriptSync {
     private _logger: Logger = new Logger("ScriptSync");
     private _req: ServiceNowRequest;
@@ -59,30 +67,12 @@ export class ScriptSync {
         try {
             this._logger.info(`Pulling ${config.label} '${scriptName}' from table '${config.table}'`);
 
-            const query: Record<string, string | number> = {
-                sysparm_query: `${config.nameField}=${scriptName}`,
-                sysparm_limit: 1
-            };
-
-            const response: IHttpResponse<ScriptRecordListResponse> = await this._tableAPI.get<ScriptRecordListResponse>(
-                config.table,
-                query
-            );
-
-            if (response.status !== 200 || !response.bodyObject?.result || response.bodyObject.result.length === 0) {
-                return {
-                    scriptName,
-                    scriptType,
-                    filePath,
-                    direction: 'pull',
-                    success: false,
-                    message: `Script '${scriptName}' not found in ${config.table}`,
-                    error: `Script not found`,
-                    timestamp
-                };
+            const found = await this._find(config, scriptName, options.sysId);
+            if (!found.record) {
+                return { scriptName, scriptType, filePath, direction: 'pull', success: false, timestamp, ...found.failure };
             }
 
-            const record: ScriptRecord = response.bodyObject.result[0];
+            const record: ScriptRecord = found.record;
             const scriptContent: string = record[config.scriptField] as string || '';
 
             fs.writeFileSync(filePath, scriptContent, 'utf-8');
@@ -116,6 +106,62 @@ export class ScriptSync {
     }
 
     /** A pushed script runs on the instance: it needs execute as well as write, as any other code written to it does. */
+    /**
+     * The one record a pull or push is about.
+     *
+     * It used to be the first row of `name=<name>` with a limit of 1 and no order. Two records can share a name
+     * (business rules on different tables, the same script include in two scopes), and the instance decided
+     * which one came back: a push could overwrite a record that was not the one meant. Now:
+     *
+     * - with a sys_id, the record is found by it;
+     * - a name must match exactly one record, checked on the rows returned and not left to the query;
+     * - with more than one, nothing is read or written and the candidates are returned;
+     * - a name with `^` or a line break in it is refused: inside an encoded query it would add terms.
+     */
+    private async _find(config: ScriptTypeConfig, scriptName: string, sysId?: string): Promise<{ record?: ScriptRecord; failure?: Pick<SyncResult, 'message' | 'error' | 'matches'> }> {
+        const byId = sysId !== undefined;
+        if (byId && !RECORD_ID.test(sysId)) {
+            return { failure: { message: `"${sysId}" is not a sys_id.`, error: 'Invalid sys_id' } };
+        }
+        if (!byId && (!scriptName || UNSAFE_NAME.test(scriptName))) {
+            return { failure: { message: `The name '${scriptName}' cannot be looked up safely: it is empty or contains ^ or a line break. Name the record by its sys_id.`, error: 'Unsafe name' } };
+        }
+        const response: IHttpResponse<ScriptRecordListResponse> = await this._tableAPI.get<ScriptRecordListResponse>(config.table, {
+            sysparm_query: byId ? `sys_id=${sysId}` : `${config.nameField}=${scriptName}^ORDERBYsys_id`,
+            sysparm_limit: byId ? 1 : MATCH_LIMIT + 1
+        });
+        const rows = response.status === 200 && Array.isArray(response.bodyObject?.result) ? response.bodyObject.result : [];
+        // What came back is checked: the instance may ignore a term, and `=` on a string is not case-sensitive everywhere.
+        const matching = rows.filter(row => (byId ? row.sys_id === sysId : row[config.nameField] === scriptName) && typeof row.sys_id === 'string' && RECORD_ID.test(row.sys_id));
+        if (matching.length === 0) {
+            return { failure: { message: byId ? `No ${config.label} with sys_id ${sysId} in ${config.table}` : `Script '${scriptName}' not found in ${config.table}`, error: 'Script not found' } };
+        }
+        if (matching.length > 1) {
+            // A plain value, or the `value` of a reference object.
+            const value = (row: ScriptRecord, name: string): string | undefined => {
+                const raw = row[name];
+                const inner: unknown = raw !== null && typeof raw === 'object' && 'value' in raw ? raw.value : raw;
+                return typeof inner === 'string' && inner ? inner : typeof inner === 'boolean' || typeof inner === 'number' ? String(inner) : undefined;
+            };
+            const matches: ScriptMatch[] = matching.slice(0, MATCH_LIMIT).map(row => ({
+                sysId: row.sys_id,
+                ...(value(row, 'collection') ?? value(row, 'table') ? { table: value(row, 'collection') ?? value(row, 'table') } : {}),
+                ...(value(row, 'sys_scope') ? { scope: value(row, 'sys_scope') } : {}),
+                ...(value(row, 'active') ? { active: value(row, 'active') === 'true' } : {}),
+                ...(value(row, 'sys_updated_on') ? { updatedOn: value(row, 'sys_updated_on') } : {})
+            }));
+            const count = matching.length > MATCH_LIMIT ? `More than ${MATCH_LIMIT}` : String(matching.length);
+            return {
+                failure: {
+                    message: `${count} records in ${config.table} are named '${scriptName}'. Nothing was read or written. Name the one meant by its sys_id: ${matches.map(match => match.sysId).join(', ')}`,
+                    error: 'Ambiguous name',
+                    matches
+                }
+            };
+        }
+        return { record: matching[0] };
+    }
+
     private requireExecute(): void {
         const decision = checkRequirement({ verbs: ['write', 'execute'], target: 'instance' });
         if (decision.allowed) return;
@@ -153,30 +199,12 @@ export class ScriptSync {
 
             const scriptContent: string = fs.readFileSync(filePath, 'utf-8');
 
-            const query: Record<string, string | number> = {
-                sysparm_query: `${config.nameField}=${scriptName}`,
-                sysparm_limit: 1
-            };
-
-            const response: IHttpResponse<ScriptRecordListResponse> = await this._tableAPI.get<ScriptRecordListResponse>(
-                config.table,
-                query
-            );
-
-            if (response.status !== 200 || !response.bodyObject?.result || response.bodyObject.result.length === 0) {
-                return {
-                    scriptName,
-                    scriptType,
-                    filePath,
-                    direction: 'push',
-                    success: false,
-                    message: `Script '${scriptName}' not found in ${config.table}`,
-                    error: `Script not found`,
-                    timestamp
-                };
+            const found = await this._find(config, scriptName, options.sysId);
+            if (!found.record) {
+                return { scriptName, scriptType, filePath, direction: 'push', success: false, timestamp, ...found.failure };
             }
 
-            const record: ScriptRecord = response.bodyObject.result[0];
+            const record: ScriptRecord = found.record;
             const sysId: string = record.sys_id;
 
             const body: Record<string, string> = {};

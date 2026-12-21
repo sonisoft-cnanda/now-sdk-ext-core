@@ -19,6 +19,22 @@ export interface SyncScriptOptions {
     scriptType: string;
     filePath: string;
     direction?: 'push' | 'pull';
+    /**
+     * The record's sys_id. Names it exactly, where a name may not: two business rules on different tables can
+     * share one. When given, the record is found by it and `scriptName` is only a label.
+     */
+    sysId?: string;
+}
+
+/** One of several records that share a name, with what tells them apart. */
+export interface ScriptMatch {
+    sysId: string;
+    /** The table the record is for, where its type has one: a business rule's `collection`, a client script's `table`. */
+    table?: string;
+    /** Application scope, as the instance returned it. */
+    scope?: string;
+    active?: boolean;
+    updatedOn?: string;
 }
 
 export interface SyncResult {
@@ -30,6 +46,11 @@ export interface SyncResult {
     sysId?: string;
     message: string;
     error?: string;
+    /**
+     * Set when more than one record has the name: nothing was read or written, and these are the candidates
+     * (the first few). Run again with the `sysId` of the one meant.
+     */
+    matches?: ScriptMatch[];
     timestamp: string;
 }
 
