@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import { ServiceNowInstance, ServiceNowSettingsInstance } from '../../../../src/sn/ServiceNowInstance';
 import { createGetCredentialsMock, MockAuthenticationHandler } from '../../__mocks__/servicenow-sdk-mocks';
 import { XMLRecordManager } from '../../../../src/sn/xml/XMLRecordManager';
+import { Logger } from '../../../../src/util/Logger';
 import { IHttpResponse } from '../../../../src/comm/http/IHttpResponse';
 import { AuthenticationHandlerFactory } from '../../../../src/auth/AuthenticationHandlerFactory';
 import { RequestHandlerFactory } from '../../../../src/comm/http/RequestHandlerFactory';
@@ -235,6 +236,22 @@ describe('XMLRecordManager - Unit Tests', () => {
     // ============================================================
 
     describe('importRecords', () => {
+        it('never hands the upload CSRF token to the logger, at any level', async () => {
+            // It used to log { token } at debug. The redaction layer masked the field; this makes that beside the point.
+            const calls: unknown[][] = [];
+            for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+                jest.spyOn(Logger.prototype, level).mockImplementation((...args: unknown[]) => { calls.push(args); });
+            }
+            mockRequestHandler.get.mockResolvedValue(createRawResponse(SAMPLE_CSRF_HTML));
+            mockRequestHandler.post.mockResolvedValue(createRawResponse('<html>ok</html>'));
+
+            await xmlMgr.importRecords({ xmlContent: SAMPLE_UNLOAD_XML, targetTable: 'incident' });
+
+            expect(calls.length).toBeGreaterThan(0);
+            expect(JSON.stringify(calls)).not.toContain('csrf_token_12345');
+            expect(calls).toContainEqual(['CSRF token received.', { received: true }]);
+        });
+
         it('should import records successfully', async () => {
             // First GET: CSRF token
             mockRequestHandler.get.mockResolvedValueOnce(

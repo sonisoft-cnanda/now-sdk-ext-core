@@ -149,7 +149,10 @@ export class XMLRecordManager {
 
         if (response.status === 200 && response.data) {
             const token = CSRFTokenHelper.extractCSRFToken(response.data);
-            this._logger.debug('CSRF Token Received', { token });
+            // Whether one was found, never the token: it authorises the upload that follows. The logger's
+            // redaction would mask a field called `token`, but a secret that is never handed to the logger
+            // cannot be leaked by a change to the redaction rules.
+            this._logger.debug('CSRF token received.', { received: token !== null && token !== undefined && token !== '' });
             return token;
         }
 

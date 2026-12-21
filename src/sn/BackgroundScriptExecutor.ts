@@ -345,7 +345,10 @@ export class BackgroundScriptExecutor {
             // so a secret concatenated into the message string reaches disk verbatim.
             this._logger.debug("CSRF token received.", {received: !isNil(csrfToken)});
         }else{
-            this._logger.error("getBackgroundScriptCSRFToken: Invalid response. Status not 200, not logged in, or response data is empty.", {response:response});
+            // The status and what was missing, not the response: its body is the page the token is read from,
+            // and a page for a session that is still half valid carries one.
+            this._logger.error("getBackgroundScriptCSRFToken: Invalid response. Status not 200, not logged in, or response data is empty.",
+                {status: response.status, loggedIn: isLoggedIn, hasBody: !isNil(response.data)});
         }
           
 
