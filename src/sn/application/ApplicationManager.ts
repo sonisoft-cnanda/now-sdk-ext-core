@@ -27,6 +27,7 @@ import {
 import { StoreAppRepairError } from "./StoreAppRepairError";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { OperationProgressCallback, createProgressEmitter, toOperationProgress } from "../OperationProgress";
+import { READ_ONLY } from "../../policy/PolicyTypes";
 
 export enum APP_TAB_CONTEXT {
     AVAILABLE_FOR_YOU = "available_for_you",
@@ -326,7 +327,10 @@ export class ApplicationManager {
            headers: { 'Content-Type': 'application/json' },
            query: queryParams,
            json: options.requestBody || {},
-           body: null
+           body: null,
+           // A search that travels as a POST: the body carries the filter, and nothing on the instance changes.
+           // Undeclared, it was classed as a write, and --read-only refused a Store search.
+           requires: READ_ONLY
        };
 
        const resp: IHttpResponse<StoreAppSearchResponse> = await this._req.post<StoreAppSearchResponse>(request);

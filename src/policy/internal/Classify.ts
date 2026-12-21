@@ -177,6 +177,15 @@ const FLOOR: readonly FloorRule[] = [
         methods: NOT_GET,
         matches: (p) => pathMatches(/\/api\/now\/processflow\/(?:flow|action\/action_types)\/[^/]+\/test\/?$/)(p),
     },
+    // An ATF suite run through the CI/CD API. A single test, started through the TestExecutorAjax processor,
+    // declares execute and write; the suite run was a plain POST, so it was only a write and --deny-execute let
+    // it through, though that flag is documented as refusing ATF runs. A suite runs logic somebody else wrote.
+    {
+        why: "automated test suite run",
+        verbs: ["execute"],
+        methods: NOT_GET,
+        matches: (p) => pathMatches(/\/api\/+sn_cicd\/+testsuite\/+run(?![\w-])/i)(p),
+    },
     {
         why: "flow designer debug run",
         verbs: ["execute"],

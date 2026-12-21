@@ -596,6 +596,15 @@ describe('ApplicationManager - Unit Tests', () => {
     // ============================================================
 
     describe('searchApplications', () => {
+        it('declares the search a read, so that --read-only does not refuse it', async () => {
+            // It travels as a POST. Undeclared, the policy gate classed it as a write.
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.post.mockResolvedValue({ data: { result: { apps: [] } }, status: 200, statusText: 'OK', headers: {}, config: {}, bodyObject: { result: { apps: [] } } });
+            await appManager.searchApplications({ tabContext: 'available_for_you' });
+            const sent = mockRequestHandler.post.mock.calls[0][0] as { requires?: { verbs: readonly string[] } };
+            expect(sent.requires).toEqual({ verbs: [], target: 'instance' });
+        });
+
         it('should POST to correct URL with tab_context query param', async () => {
             mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
             mockRequestHandler.post.mockResolvedValue({
