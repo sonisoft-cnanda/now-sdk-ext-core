@@ -301,6 +301,72 @@ describe('SchemaDiscovery - Unit Tests', () => {
             expect(result.businessRules![0]).toEqual({ sys_id: 'rule1', name: 'Set Priority', when: 'before', active: true });
         });
 
+        describe('what the single unordered reads got wrong', () => {
+            const dictionaryRow = (index: number) => ({ sys_id: `d${index}`, name: 'incident', element: `u_field_${index}`, column_label: `Field ${index}`, internal_type: 'string', max_length: '40' });
+            /** Answers by table, so that a test does not depend on the order of the requests. */
+            const serve = (tables: Record<string, (query: Record<string, string | number>) => IHttpResponse<unknown>>) => {
+                mockRequestHandler.get.mockImplementation((async (request: { path: string; query: Record<string, string | number> }) => {
+                    const table = request.path.split('/').at(-1) as string;
+                    return (tables[table] ?? (() => createMockArrayResponse([])))(request.query);
+                }) as never);
+            };
+            const queries = (table: string) => (mockRequestHandler.get.mock.calls as unknown as Array<[{ path: string; query: Record<string, string | number> }]>)
+                .filter(([request]) => request.path.endsWith(`/${table}`)).map(([request]) => request.query);
+
+            it('names the parent table, where the reference itself is a sys_id', async () => {
+                // The Table API's real shape for a reference. The code fell back to `value`, the sys_id.
+                serve({ sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident',
+                    super_class: { link: 'https://x.example/api/now/table/sys_db_object/5f2c9a0b', value: '5f2c9a0b' }, 'super_class.name': 'task' }]) });
+                const schema = await discovery.discoverTableSchema('incident');
+                expect(schema.superClass).toBe('task');
+                expect(queries('sys_db_object')[0].sysparm_fields).toContain('super_class.name');
+            });
+
+            it('reads a table with more than 500 columns to the end, in a fixed order', async () => {
+                const all = Array.from({ length: 1100 }, (_unused, index) => dictionaryRow(index));
+                serve({
+                    sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]),
+                    sys_dictionary: query => createMockArrayResponse(all.slice(Number(query.sysparm_offset), Number(query.sysparm_offset) + Number(query.sysparm_limit)))
+                });
+                const schema = await discovery.discoverTableSchema('incident');
+                expect(schema.fields).toHaveLength(1100);
+                expect(schema.warnings).toBeUndefined();
+                expect(queries('sys_dictionary').map(query => query.sysparm_offset)).toEqual([0, 500, 1000]);
+                expect(String(queries('sys_dictionary')[0].sysparm_query)).toMatch(/\^ORDERBYsys_id$/);
+            });
+
+            it('throws when the columns cannot be read, where it used to return a table with none', async () => {
+                serve({ sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]), sys_dictionary: () => createErrorResponse(403) });
+                await expect(discovery.discoverTableSchema('incident')).rejects.toThrow('Could not read the columns of incident (sys_dictionary, HTTP 403).');
+            });
+
+            it('says so when business rules or UI policies cannot be read, where an empty list used to mean both', async () => {
+                serve({
+                    sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]),
+                    sys_dictionary: () => createMockArrayResponse([dictionaryRow(1)]),
+                    sys_script: () => createErrorResponse(403),
+                    sys_ui_policy: () => createMockArrayResponse([{ sys_id: 'p1', short_description: 'One', active: 'true' }])
+                });
+                const schema = await discovery.discoverTableSchema('incident', { includeBusinessRules: true, includeUIPolicies: true });
+                expect(schema.businessRules).toEqual([]);
+                expect(schema.uiPolicies).toHaveLength(1);
+                expect(schema.warnings).toEqual(['Could not read the business rules of incident (sys_script, HTTP 403). None are listed: that does not mean there are none.']);
+            });
+
+            it('asks for the active choices of one language, in list order', async () => {
+                serve({
+                    sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]),
+                    sys_dictionary: () => createMockArrayResponse([dictionaryRow(1)]),
+                    sys_choice: () => createMockArrayResponse([{ element: 'state', label: 'New', value: '1' }])
+                });
+                await discovery.discoverTableSchema('incident', { includeChoiceTables: true });
+                expect(queries('sys_choice')[0].sysparm_query).toBe('name=incident^inactive=false^language=en^ORDERBYelement^ORDERBYsequence');
+                await discovery.discoverTableSchema('incident', { includeChoiceTables: true, language: 'fr' });
+                expect(String(queries('sys_choice')[1].sysparm_query)).toContain('language=fr');
+                await expect(discovery.discoverTableSchema('incident', { includeChoiceTables: true, language: 'en^ORactive=true' })).rejects.toThrow('is not a language code');
+            });
+        });
+
         it('should throw when tableName is empty', async () => {
             await expect(discovery.discoverTableSchema(''))
                 .rejects.toThrow('Table name is required');
@@ -424,6 +490,30 @@ describe('SchemaDiscovery - Unit Tests', () => {
     // validateCatalogConfiguration
     // ================================================================
     describe('validateCatalogConfiguration', () => {
+        // The item is looked up first: a sys_id that names nothing used to be reported as valid.
+        const itemExists = () => mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([{ sys_id: 'cat123' }]));
+
+        it('refuses a sys_id that names no catalog item, where it used to say "valid"', async () => {
+            mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
+            await expect(discovery.validateCatalogConfiguration('cat123')).rejects.toThrow('No catalog item with sys_id cat123.');
+            expect(mockRequestHandler.get).toHaveBeenCalledTimes(1);
+        });
+
+        it('refuses a value that is not a sys_id before asking the instance', async () => {
+            await expect(discovery.validateCatalogConfiguration('cat123^ORactive=true')).rejects.toThrow('is not a sys_id');
+            expect(mockRequestHandler.get).not.toHaveBeenCalled();
+        });
+
+        it('throws when the variables or the policies cannot be read, where it used to treat that as none', async () => {
+            itemExists();
+            mockRequestHandler.get.mockResolvedValueOnce(createErrorResponse(403));
+            await expect(discovery.validateCatalogConfiguration('cat123')).rejects.toThrow('Could not read the variables of the catalog item (item_option_new, HTTP 403).');
+            itemExists();
+            mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
+            mockRequestHandler.get.mockResolvedValueOnce(createErrorResponse(500));
+            await expect(discovery.validateCatalogConfiguration('cat123')).rejects.toThrow('Could not read the UI policies of the catalog item (catalog_ui_policy, HTTP 500).');
+        });
+
         it('should return valid result for a clean catalog item', async () => {
             const variables = [
                 { sys_id: 'var1', name: 'requested_for', question_text: 'Requested for', type: 'reference', mandatory: 'false', active: 'true', cat_item: 'cat123' },
@@ -433,6 +523,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 { sys_id: 'pol1', short_description: 'Hide description', catalog_item: 'cat123', active: 'true' }
             ];
 
+            itemExists();
             // GET item_option_new
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(variables));
             // GET catalog_ui_policy
@@ -452,6 +543,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 { sys_id: 'var2', name: 'dup_name', question_text: 'Second', type: 'string', mandatory: 'false', active: 'true', cat_item: 'cat123' }
             ];
 
+            itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(variables));
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
 
@@ -469,6 +561,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 { sys_id: 'var1', name: '', question_text: 'Unnamed', type: 'string', mandatory: 'false', active: 'true', cat_item: 'cat123' }
             ];
 
+            itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(variables));
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
 
@@ -486,6 +579,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 { sys_id: 'var1', name: 'my_var', question_text: '', type: 'string', mandatory: 'false', active: 'true', cat_item: 'cat123' }
             ];
 
+            itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(variables));
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
 
@@ -503,6 +597,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 { sys_id: 'var1', name: 'req_field', question_text: 'Required', type: 'string', mandatory: 'true', active: 'false', cat_item: 'cat123' }
             ];
 
+            itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(variables));
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
 
@@ -522,6 +617,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 { sys_id: 'pol1', short_description: '', catalog_item: 'cat123', active: 'true' }
             ];
 
+            itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(variables));
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(policies));
 
@@ -540,6 +636,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 { sys_id: 'var3', name: 'dup', question_text: 'Also good', type: 'string', mandatory: 'true', active: 'false', cat_item: 'cat123' }
             ];
 
+            itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse(variables));
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
 
@@ -558,6 +655,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
         });
 
         it('should handle empty variable and policy lists', async () => {
+            itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
 
