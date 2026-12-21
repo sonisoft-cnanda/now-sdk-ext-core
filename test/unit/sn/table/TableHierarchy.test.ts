@@ -42,6 +42,7 @@ describe('TableHierarchy', () => {
             label('incident', 'Incident'); label('incident_task', 'Incident Task'); label('u_major_incident', 'Major incident'); label('task', 'Task');
             table('incident')['sys_scope.scope'] = 'global';
             table('incident').is_extendable = 'true';
+            table('incident')['number_ref.prefix'] = 'INC';
         });
 
         it('finds a table by its label and gives the name, with the table it extends by name', async () => {
@@ -53,7 +54,7 @@ describe('TableHierarchy', () => {
         it('puts an exact name first, then an exact label, then what starts with the term, then the rest by name', async () => {
             const result = await hierarchy.search('incident');
             expect(result.tables.map(found => found.name)).toEqual(['incident', 'incident_task', 'u_major_incident']);
-            expect(result.tables[0]).toMatchObject({ scope: 'global', extendable: true, extends: { name: 'task', label: 'Task' }, matched: 'both' });
+            expect(result.tables[0]).toMatchObject({ scope: 'global', extendable: true, numberPrefix: 'INC', extends: { name: 'task', label: 'Task' }, matched: 'both' });
             expect(result.total).toBe(3);
         });
 

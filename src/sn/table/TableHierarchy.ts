@@ -84,7 +84,7 @@ export class TableHierarchy {
         }
         const limit = Math.min(Math.max(Math.trunc(options.limit ?? SEARCH_DEFAULT), 1), SEARCH_MAX);
         const rows = await this._reader.read('sys_db_object', `nameLIKE${wanted}^ORlabelLIKE${wanted}^ORDERBYname`,
-            ['sys_id', 'name', 'label', 'super_class', 'sys_scope.scope', 'is_extendable'], SEARCH_READ + 1);
+            ['sys_id', 'name', 'label', 'super_class', 'sys_scope.scope', 'is_extendable', 'number_ref.prefix'], SEARCH_READ + 1);
         const truncated = rows.length > SEARCH_READ;
         const needle = wanted.toLowerCase();
         const where = (row: Row): TableMatch['matched'] | undefined => {
@@ -118,6 +118,7 @@ export class TableHierarchy {
                     ...(parent ? { extends: parent } : {}),
                     ...(text(row['sys_scope.scope']) ? { scope: text(row['sys_scope.scope']) } : {}),
                     ...(extendable === undefined ? {} : { extendable }),
+                    ...(text(row['number_ref.prefix']) ? { numberPrefix: text(row['number_ref.prefix']) } : {}),
                     matched: where(row) as TableMatch['matched']
                 };
             }),

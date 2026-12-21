@@ -42,6 +42,8 @@ export interface TableMatch extends TableRef {
     /** Scope name of the application that owns the table, when readable. */
     scope?: string;
     extendable?: boolean;
+    /** The prefix of the table's record numbers, for example INC, when it has one. */
+    numberPrefix?: string;
     /** Where the search term was found. */
     matched: 'name' | 'label' | 'both';
 }
