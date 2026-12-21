@@ -7,7 +7,7 @@ import { ServiceNowInstance } from '../ServiceNowInstance';
 import { FlowManager } from '../flow/FlowManager';
 import { TableHierarchy } from '../table/TableHierarchy';
 import { gatedRead } from '../table/internal/RequestGate';
-import type { TableReader } from '../table/internal/TableReader';
+import { TableReader } from '../table/internal/TableReader';
 import { isTableReadError } from '../table/TableReadError';
 import {
     BEHAVIOR_CATEGORIES, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
@@ -98,7 +98,17 @@ export class TableBehaviorDiscovery {
 
     /** Discover active, applicable configuration; request optional detail without an extra call. */
     public async discoverTableBehavior(table: string, options: TableBehaviorOptions = {}): Promise<TableBehaviorResult> {
-        return new Reader(this._instance, options, this._reader).discover(table, options);
+        let reader = this._reader;
+        // An invalid table name is refused by discover() below, before anything is read.
+        if (!reader && table.length <= 160 && TABLE_NAME.test(table)) {
+            // On its own, discovery checked the columns of each metadata table one lookup at a time: two or three
+            // requests per table, for twenty tables. A table profile reads them ahead in one batch through the
+            // reader it shares; a caller without one now gets a reader for this call and the same read-ahead.
+            reader = new TableReader(this._instance);
+            const categories = [...new Set(options.categories ?? BEHAVIOR_CATEGORIES)].filter(category => BEHAVIOR_CATEGORIES.includes(category));
+            if (categories.length) await reader.prime(TableBehaviorDiscovery.sourceTables(categories, { includeInactive: options.includeInactive }));
+        }
+        return new Reader(this._instance, options, reader).discover(table, options);
     }
 
     /** Retrieve up to 50 known artifacts without scanning a table's behavior inventory. */

@@ -239,6 +239,19 @@ describe('TableBehaviorDiscovery', () => {
             expect(calls.filter(call => call.table === 'sys_dictionary')).toHaveLength(0);
         });
 
+        it('reads the column lists ahead when it has no shared reader too: one dictionary read, not one per table', async () => {
+            // nex behavior and the MCP discover_table_behavior call it on its own. They used to make a lookup per
+            // metadata table; a table profile, which shares a primed reader, did not.
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            rows.sys_ui_action = [{ sys_id: id(2), table: 'incident', name: 'Resolve', active: 'true' }];
+            calls = [];
+            const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules', 'ui_actions'] });
+            expect(result.categories.map(section => section.items.length)).toEqual([1, 1]);
+            const dictionary = calls.filter(call => call.table === 'sys_dictionary');
+            expect(dictionary).toHaveLength(1);
+            expect(dictionary[0].query).toContain('nameIN');
+        });
+
         it('still refuses to query a table that lacks the column it filters on', async () => {
             rows.sys_dictionary = rows.sys_dictionary.filter(row => !(row.name === 'sys_script' && row.element === 'collection'));
             rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true' }];
