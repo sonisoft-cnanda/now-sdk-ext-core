@@ -425,6 +425,18 @@ describe('SchemaDiscovery - Unit Tests', () => {
             expect(result.choices![0]).toEqual({ label: 'New', value: '1' });
         });
 
+        it('takes the help text from the field\'s documentation record, where the platform keeps it', async () => {
+            // The dictionary record has no help: it was read from there, so it was always empty.
+            mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([{ sys_id: 'dict1', name: 'incident', element: 'state', column_label: 'State', internal_type: 'integer', max_length: '40' }]));
+            mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
+            mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([{ hint: 'Where the incident is in its life', help: '', language: 'en' }]));
+            const result = await discovery.explainField('incident', 'state');
+            expect(result.help).toBe('Where the incident is in its life');
+            const documentation = (mockRequestHandler.get.mock.calls as unknown as Array<[{ path: string; query: Record<string, string> }]>)[2][0];
+            expect(documentation.path).toMatch(/sys_documentation$/);
+            expect(documentation.query.sysparm_query).toBe('name=incident^element=state^language=en');
+        });
+
         it('should explain a reference field without choices', async () => {
             const dictRecord = {
                 sys_id: 'dict1',

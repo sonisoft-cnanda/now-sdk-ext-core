@@ -211,6 +211,21 @@ export class SchemaDiscovery {
             }));
         }
 
+        // A column's help text is kept with its label, in sys_documentation (hint: the tooltip; help: the longer
+        // text). It was read from the dictionary record, where it is not, so it was always empty.
+        let help: string | undefined;
+        try {
+            const docResp = await this._tableAPI.get<{ result: Array<{ hint?: string; help?: string; language?: string }> }>('sys_documentation', {
+                sysparm_query: `name=${tableName}^element=${fieldName}^language=en`,
+                sysparm_fields: 'hint,help,language',
+                sysparm_limit: 1
+            });
+            const doc = docResp?.status === 200 ? docResp.bodyObject?.result?.[0] : undefined;
+            help = doc?.help || doc?.hint || undefined;
+        } catch (error) {
+            this._logger.debug('The help text of the field could not be read.', { status: (error as { status?: number }).status });
+        }
+
         this._logger.info(`Explained field: ${tableName}.${fieldName}`);
 
         return {
@@ -222,7 +237,7 @@ export class SchemaDiscovery {
             mandatory: record.mandatory === 'true',
             readOnly: record.read_only === 'true',
             comments: record.comments || undefined,
-            help: record.help || undefined,
+            help: help ?? (record.help || undefined),
             referenceTable,
             choices
         };
