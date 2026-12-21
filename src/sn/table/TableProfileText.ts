@@ -158,15 +158,22 @@ export class TableProfileText {
         const facetOf = (id: TableFacetId): TableFacet => profile.facets.find(candidate => candidate.id === id);
         const kept = new Map<TableFacetId, string[]>();
         let dropped: TableFacet[] = [];
+        // A part that does not fit whole is tried again with only what the table itself defines: on a real
+        // change_request, 110 business rules did not fit and were dropped to a count while smaller parts were
+        // listed; its own 79 fit. What is left out is a whole, named group (the inherited ones), never a tail.
+        const versions = (id: TableFacetId): string[][] => {
+            const own = this.ownOnly(profile, facetOf(id), options.wording ?? PLAIN_WORDING);
+            return own ? [blocks.get(id), own] : [blocks.get(id)];
+        };
         for (const id of FILL_ORDER) {
-            const block = blocks.get(id);
-            if (!block) continue;
+            if (!blocks.has(id)) continue;
             // Does it fit, with everything still waiting counted as not listed? A part that does not is skipped, and
             // the smaller ones after it still get their turn.
             const waiting = FILL_ORDER.slice(FILL_ORDER.indexOf(id) + 1)
                 .filter(other => blocks.has(other))
                 .map(other => facetOf(other));
-            if (bytes(assemble(new Map([...kept, [id, block]]), [...dropped, ...waiting])) <= budget) kept.set(id, block);
+            const fits = versions(id).find(block => bytes(assemble(new Map([...kept, [id, block]]), [...dropped, ...waiting])) <= budget);
+            if (fits) kept.set(id, fits);
             else dropped.push(facetOf(id));
         }
 
@@ -174,8 +181,9 @@ export class TableProfileText {
         // skipped for want of a few bytes may fit after all.
         for (const facet of dropped) {
             const rest = dropped.filter(other => other !== facet);
-            if (bytes(assemble(new Map([...kept, [facet.id, blocks.get(facet.id)]]), rest)) <= budget) {
-                kept.set(facet.id, blocks.get(facet.id));
+            const fits = versions(facet.id).find(block => bytes(assemble(new Map([...kept, [facet.id, block]]), rest)) <= budget);
+            if (fits) {
+                kept.set(facet.id, fits);
                 dropped = rest;
             }
         }
@@ -362,6 +370,23 @@ export class TableProfileText {
         return [
             `NOT LISTED (the output limit is ${options.maxBytes ?? TABLE_PROFILE_TEXT_BYTES} bytes; they exist, and are counted above)`,
             ...dropped.map(facet => `  ${pad(facet.title, 22)}${pad(String(facet.total), 6)}${wording.show(profile.table.name, facet.id)}`)
+        ];
+    }
+
+    /**
+     * A behaviour part with only the items the table itself defines, and a line counting the inherited ones.
+     * Undefined when the part is not a behaviour list, or has nothing of its own or nothing inherited.
+     */
+    private ownOnly(profile: TableProfileResult, facet: TableFacet, wording: TableProfileWording): string[] | undefined {
+        const table = profile.table.name;
+        const items = (profile.behavior ?? []).filter(item => item.category === facet.id && !library(item));
+        const own = items.filter(item => item.table === table);
+        if (own.length === 0 || own.length === items.length) return undefined;
+        const from = [...new Set(items.filter(item => item.table !== table).map(item => item.table))];
+        return [
+            `${facet.title.toUpperCase()}${facet.runs === 'server' ? ' (server)' : facet.runs === 'form' ? ' (form only)' : ''}: the ${own.length} defined on ${table}`,
+            ...this.behavior(own, table, false),
+            `  ${items.length - own.length} more from ${from.join(', ')} apply too and are not listed: ${wording.show(table, facet.id)}`
         ];
     }
 

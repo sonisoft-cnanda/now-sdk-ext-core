@@ -397,6 +397,76 @@ describe('TableProfileText', () => {
         });
     });
 
+    describe('a list that does not fit', () => {
+        // Seen on a real change_request: 110 business rules, 79 of its own and 31 from task, did not fit the limit
+        // and were dropped to a count while smaller parts were listed.
+        const heavy = () => {
+            const profile = incidentProfile();
+            const rule = profile.behavior!.find(item => item.category === 'business_rules')!;
+            const many = (table: string, count: number) =>
+                Array.from({ length: count }, (_unused, index) => ({
+                    ...rule,
+                    name: `${table} rule ${String(index).padStart(3, '0')} with a long descriptive name`,
+                    table,
+                    inherited: table !== 'incident'
+                }));
+            profile.behavior = [...profile.behavior!.filter(item => item.category !== 'business_rules'), ...many('incident', 20), ...many('task', 60)];
+            Object.assign(
+                profile.facets.find(facet => facet.id === 'business_rules')!,
+                {
+                    total: 80,
+                    byTable: [
+                        { table: 'incident', count: 20, inherited: false },
+                        { table: 'task', count: 60, inherited: true }
+                    ]
+                }
+            );
+            return profile;
+        };
+        const sizes = () => {
+            const everything = text({ maxBytes: 1_000_000 }, heavy());
+            const rules = block(everything, 'BUSINESS RULES');
+            return { everything: Buffer.byteLength(everything), rules: Buffer.byteLength(rules) };
+        };
+
+        it('lists what the table itself defines and counts the inherited ones, with the call that lists them', () => {
+            const { everything, rules } = sizes();
+            const limit = everything - Math.round(rules / 2);
+            const output = text({ maxBytes: limit }, heavy());
+            expect(Buffer.byteLength(output)).toBeLessThanOrEqual(limit);
+            const listed = block(output, 'BUSINESS RULES');
+            expect(listed).toMatch(/^\nBUSINESS RULES \(server\): the 20 defined on incident\n/);
+            expect(listed).toContain('incident rule 019');
+            expect(listed).not.toContain('task rule 000');
+            expect(listed).toContain('60 more from task apply too and are not listed: nex table incident --show business_rules');
+            // It is not also in NOT LISTED: it is listed, in part, and says which part.
+            expect(output).not.toMatch(/NOT LISTED[\s\S]*Business rules/);
+        });
+
+        it('lists the whole list when it fits', () => {
+            const output = text({ maxBytes: 1_000_000 }, heavy());
+            expect(block(output, 'BUSINESS RULES')).toContain('task rule 059');
+            expect(output).not.toContain('apply too and are not listed');
+        });
+
+        it("falls back to the count when even the table's own do not fit", () => {
+            const output = text({ maxBytes: 3500 }, heavy());
+            expect(output).not.toContain('\nBUSINESS RULES');
+            expect(block(output, 'NOT LISTED')).toMatch(/Business rules +80 +nex table incident --show business_rules/);
+        });
+
+        it('has no such fallback for a list with nothing inherited', () => {
+            const profile = heavy();
+            profile.behavior = profile.behavior!.filter(item => !(item.category === 'business_rules' && item.table === 'task'));
+            const { everything, rules } = {
+                everything: Buffer.byteLength(text({ maxBytes: 1_000_000 }, profile)),
+                rules: Buffer.byteLength(block(text({ maxBytes: 1_000_000 }, profile), 'BUSINESS RULES'))
+            };
+            const output = text({ maxBytes: everything - Math.round(rules / 2) }, profile);
+            expect(output).not.toContain('apply too and are not listed');
+        });
+    });
+
     describe('rules for every table, hidden roles and sections no form lists', () => {
         const withWildcard = () => {
             const profile = incidentProfile();
