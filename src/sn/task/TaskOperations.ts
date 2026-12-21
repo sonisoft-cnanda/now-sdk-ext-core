@@ -17,14 +17,10 @@ import {
     TaskRecordListResponse
 } from './TaskModels';
 
-/** A reference field that holds nothing: empty, or a reference object with no value. */
-function isBlankReference(value: unknown): boolean {
-    if (value === null || value === undefined || value === '') return true;
-    if (typeof value === 'object') {
-        const inner = (value as { value?: unknown }).value;
-        return inner === null || inner === undefined || inner === '';
-    }
-    return false;
+/** What a reference field holds: the sys_id, from a plain value or from a reference object. Empty when it holds nothing. */
+function referenceValue(value: unknown): string {
+    const inner: unknown = value !== null && typeof value === 'object' && 'value' in value ? value.value : value;
+    return typeof inner === 'string' ? inner : '';
 }
 
 /**
@@ -105,21 +101,27 @@ export class TaskOperations {
 
         this._logger.info(`Assigning ${options.table}/${options.recordSysId}`, { user: Boolean(user), group: Boolean(group) });
 
+        // The platform stores whatever it is given in a reference field. Seen on a real instance: assigned to a
+        // user_name that no user has, the task was saved with that text as its assignee, a reference to nothing,
+        // and the call reported success. So the user and the group are found first, and their sys_ids are sent.
         const body: Record<string, string> = {};
-        if (user) body.assigned_to = user;
-        if (group) body.assignment_group = group;
+        if (user) body.assigned_to = await this._resolve('sys_user', 'user', user, 'user_name');
+        if (group) body.assignment_group = await this._resolve('sys_user_group', 'group', group, 'name');
 
         const response: IHttpResponse<TaskRecordResponse> = await this._tableAPI.put<TaskRecordResponse>(
             options.table, options.recordSysId, body
         );
 
         if (response && response.status === 200 && response.bodyObject?.result) {
-            // The platform answers 200 for a user or group it cannot find and saves the field empty. What came
-            // back is what was saved, so an empty field here means the name matched nothing.
+            // What came back is what was saved. A business rule may clear or change a field on the way in, so a
+            // field that was sent and does not hold what was sent is reported, not passed over.
             const saved = response.bodyObject.result as Record<string, unknown>;
-            const missing = [user && isBlankReference(saved.assigned_to) ? `user "${user}"` : '', group && isBlankReference(saved.assignment_group) ? `group "${group}"` : ''].filter(Boolean);
-            if (missing.length) {
-                throw new Error(`The instance did not find ${missing.join(' or ')}: the field was saved empty. Use a sys_id, a user_name for a user, or a group's exact name.`);
+            const differs = [
+                body.assigned_to && referenceValue(saved.assigned_to) !== body.assigned_to ? `assigned_to (sent ${body.assigned_to}, saved "${referenceValue(saved.assigned_to)}")` : '',
+                body.assignment_group && referenceValue(saved.assignment_group) !== body.assignment_group ? `assignment_group (sent ${body.assignment_group}, saved "${referenceValue(saved.assignment_group)}")` : ''
+            ].filter(Boolean);
+            if (differs.length) {
+                throw new Error(`The instance saved the record, but not as asked: ${differs.join('; ')}. A rule on the instance changed it.`);
             }
             this._logger.info(`Successfully assigned ${options.table}/${options.recordSysId}`);
             return response.bodyObject.result;
@@ -210,6 +212,32 @@ export class TaskOperations {
         throw new Error(
             `Failed to close incident ${options.sysId}. Status: ${response?.status ?? 'unknown'}`
         );
+    }
+
+    /**
+     * The sys_id of the one user or group a caller named, by sys_id or by `nameField` (a user's user_name, a
+     * group's name). Throws when none matches, and when a name matches more than one: nothing is written then.
+     */
+    private async _resolve(table: 'sys_user' | 'sys_user_group', what: string, given: string, nameField: string): Promise<string> {
+        if (given.length > 200 || /[\r\n]/.test(given)) throw new Error(`"${given.slice(0, 40)}" cannot name a ${what}.`);
+        // `^` separates the conditions of an encoded query; doubled, it is a caret in the value.
+        const value = given.replaceAll('^', '^^');
+        const response = await this._tableAPI.get<{ result: Array<Record<string, unknown>> }>(table, {
+            sysparm_query: `sys_id=${value}^OR${nameField}=${value}`, sysparm_fields: `sys_id,${nameField},name,active`, sysparm_limit: 6
+        });
+        if (!response || response.status !== 200 || !Array.isArray(response.bodyObject?.result)) {
+            throw new Error(`Could not look up ${what} "${given}" (${table}, HTTP ${response?.status ?? 'no response'}). Nothing was changed.`);
+        }
+        // Only an exact match counts: what the instance returned for the query is checked here.
+        const rows = response.bodyObject.result.filter(row => typeof row.sys_id === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(row.sys_id));
+        const byId = rows.filter(row => row.sys_id === given);
+        if (byId.length === 1) return byId[0].sys_id as string;
+        const byName = rows.filter(row => row[nameField] === given);
+        if (byName.length === 1) return byName[0].sys_id as string;
+        if (byName.length > 1) {
+            throw new Error(`${byName.length} ${what}s have the ${nameField} "${given}": ${byName.map(row => row.sys_id as string).join(', ')}. Pass the sys_id of the one meant. Nothing was changed.`);
+        }
+        throw new Error(`No ${what} has the sys_id or ${nameField} "${given}" (${table}). Nothing was changed.`);
     }
 
     /**
