@@ -39,6 +39,12 @@ export interface TableBehaviorOptions extends BehaviorDetailOptions {
     includeGlobal?: boolean;
     includeInactive?: boolean;
     name?: string;
+    /**
+     * Business rules only: the ones that run at these points, by the stored value of `when`: `before`, `after`,
+     * `async_always` (async), `before_display` (display), and the deprecated `async` that older rules still carry.
+     * Other kinds are not filtered by it.
+     */
+    when?: string[];
     sysIds?: string[];
     limit?: number;
     cursors?: Partial<Record<BehaviorCategory, string>>;

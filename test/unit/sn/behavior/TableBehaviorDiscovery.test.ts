@@ -158,6 +158,25 @@ describe('TableBehaviorDiscovery', () => {
         expect(calls.filter(call => call.table === 'sys_db_object').some(call => call.query.includes('incident'))).toBe(false);
     });
 
+    it('returns only the business rules that run at the points asked for, and filters no other kind', async () => {
+        rows.sys_script = [
+            { sys_id: id(1), collection: 'incident', name: 'Before', active: 'true', when: 'before' },
+            { sys_id: id(2), collection: 'incident', name: 'After', active: 'true', when: 'after' },
+            { sys_id: id(3), collection: 'incident', name: 'Display', active: 'true', when: 'display' }
+        ];
+        rows.sys_ui_action = [{ sys_id: id(4), table: 'incident', name: 'Resolve', active: 'true' }];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules', 'ui_actions'], when: ['before', 'display'] });
+        expect(result.categories[0].items.map(item => item.name)).toEqual(['Before', 'Display']);
+        expect(result.categories[1].items).toHaveLength(1);
+        expect(calls.find(call => call.table === 'sys_script')?.query).toContain('^whenINbefore,display');
+        expect(calls.find(call => call.table === 'sys_ui_action')?.query).not.toContain('when');
+    });
+
+    it.each([[[]], [['before^ORactive=false']], [['Before']], [Array.from({ length: 11 }, () => 'after')]])('refuses when %j before anything is read', async when => {
+        await expect(discovery.discoverTableBehavior('incident', { categories: ['business_rules'], when })).rejects.toThrow('when must list 1 to 10 values');
+        expect(calls).toHaveLength(0);
+    });
+
     it('rejects unsafe references and query injection before any reads', async () => {
         await expect(discovery.getBehaviorDetails([{ kind: 'flows', sourceTable: 'sys_user', sysId: id(1) }])).rejects.toThrow('Unsupported');
         await expect(discovery.discoverTableBehavior('incident^ORactive=true')).rejects.toThrow('Invalid table');

@@ -70,6 +70,16 @@ const bool = (value: unknown): boolean | undefined => ['true', '1'].includes(str
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const key = (ref: BehaviorReference): string => `${ref.kind}:${ref.sourceTable}:${ref.sysId}`;
 
+/** The options that can be refused without asking the instance: refused before anything is read. */
+function checkOptions(options: TableBehaviorOptions, limit: number): void {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer from 1 to 200.');
+    if (options.name && (options.name.length > 128 || /[\^\r\n]/.test(options.name))) throw new Error('name must be at most 128 characters and cannot contain encoded-query operators.');
+    if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !RECORD_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
+    if (options.when && (!options.when.length || options.when.length > 10 || options.when.some(value => !/^[a-z_]{1,32}$/.test(value)))) {
+        throw new Error('when must list 1 to 10 values of sys_script.when, for example before, after, async_always or display.');
+    }
+}
+
 class ReadFailure extends Error {
     constructor(readonly warning: BehaviorWarning) { super(warning.message); }
 }
@@ -99,8 +109,9 @@ export class TableBehaviorDiscovery {
     /** Discover active, applicable configuration; request optional detail without an extra call. */
     public async discoverTableBehavior(table: string, options: TableBehaviorOptions = {}): Promise<TableBehaviorResult> {
         let reader = this._reader;
-        // An invalid table name is refused by discover() below, before anything is read.
+        // An invalid table name is refused by discover() below, before anything is read; so are invalid options.
         if (!reader && table.length <= 160 && TABLE_NAME.test(table)) {
+            checkOptions(options, options.limit ?? 50);
             // On its own, discovery checked the columns of each metadata table one lookup at a time: two or three
             // requests per table, for twenty tables. A table profile reads them ahead in one batch through the
             // reader it shares; a caller without one now gets a reader for this call and the same read-ahead.
@@ -157,15 +168,13 @@ class Reader {
         const categories = [...new Set(options.categories ?? BEHAVIOR_CATEGORIES)];
         if (!categories.length || categories.some(value => !BEHAVIOR_CATEGORIES.includes(value))) throw new Error('Select at least one valid behavior category.');
         const limit = options.limit ?? 50;
-        if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer from 1 to 200.');
-        if (options.name && (options.name.length > 128 || /[\^\r\n]/.test(options.name))) throw new Error('name must be at most 128 characters and cannot contain encoded-query operators.');
-        if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !RECORD_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
+        checkOptions(options, limit);
         const hierarchy = await this._hierarchy(table);
         const metadataTables = categories.flatMap(category => SOURCES[category]).filter(source => source.table !== 'sys_hub_trigger_instance_v2' || options.includeInactive).map(source => source.table);
         for (let index = 0; index < metadataTables.length; index += 4) await Promise.allSettled(metadataTables.slice(index, index + 4).map(source => this._fields(source)));
         const result: TableBehaviorResult = { table, ancestors: hierarchy.slice(1), requestedDetails: this._details, categories: [], dependencies: [], warnings: [], visibility: 'accessible_configuration' };
         for (const category of categories) {
-            const signature = createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
+            const signature = createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), ...(options.when?.length ? { when: [...new Set(options.when)].sort() } : {}), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
             const cursor = this._cursor(options.cursors?.[category], signature);
             const section: BehaviorCategoryResult = { category, status: 'complete', items: [], warnings: [] };
             result.categories.push(section);
@@ -233,6 +242,10 @@ class Reader {
                         }
                     }
                     if (options.sysIds?.length) filters += `^sys_idIN${options.sysIds.join(',')}`;
+                    if (options.when?.length && category === 'business_rules') {
+                        this._require(source.table, fields, ['when']);
+                        filters += `^whenIN${[...new Set(options.when)].join(',')}`;
+                    }
                     query = query.split('^NQ').map(part => part + filters).join('^NQ');
                     const take = limit - section.items.length;
                     const rows = await this._read(source.table, query + '^ORDERBYsys_id', this._columns(source, fields), take + 1, offset);
