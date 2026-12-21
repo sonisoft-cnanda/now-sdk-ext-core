@@ -59,7 +59,7 @@ export class ChoiceWriter {
             throw new MetadataScopeError('invalid_input');
         }
         try {
-            const context = await this.context(new MetadataReader(this.request()), table, element, language);
+            const context = await this.context(new MetadataReader(this.request()), table, element, language, true);
             return { table, element, language, column: context.column, ...(context.set ? { choiceSet: choiceSet(context.set) } : {}),
                 choices: sorted(context.choices.map(toChoice)) };
         } catch (error) {
@@ -88,8 +88,9 @@ export class ChoiceWriter {
         return SessionManager.getInstance().getRequest(this._instance);
     }
 
-    private async context(reader: MetadataReader, table: string, element: string, language: string): Promise<Context> {
-        const hierarchy = await ancestry(reader, table);
+    /** `reading` is true for a read: only then may the table be one of the platform's own schema tables. */
+    private async context(reader: MetadataReader, table: string, element: string, language: string, reading = false): Promise<Context> {
+        const hierarchy = await ancestry(reader, table, { allowSchemaTables: reading });
         const definitions = await reader.rows('sys_dictionary', `nameIN${hierarchy.map(row => row.name).join(',')}^element=${element}`,
             'sys_id,name,element,internal_type,choice,max_length,sys_scope');
         // The nearest definition is the one that applies to the table.

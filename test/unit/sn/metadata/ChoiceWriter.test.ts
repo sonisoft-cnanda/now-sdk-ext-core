@@ -175,9 +175,26 @@ describe('ChoiceWriter.getChoices', () => {
         expect(req.post).not.toHaveBeenCalled();
     });
 
-    it('refuses a missing column, a schema table and bad input', async () => {
+    it('reads the choices of one of the platform\'s own schema tables: a read changes nothing', async () => {
+        // The guard is for writes. It also refused reads, so the choices of sys_script.when and of every other
+        // table that extends sys_metadata could not be read. Seen on a real instance.
+        dictionary.push({ sys_id: '6'.repeat(31) + '1', name: 'sys_choice', element: 'language', internal_type: 'string', choice: '1', max_length: '40', sys_scope: 'global' });
+        choices.push({ ...choice('4'.repeat(31) + '1', 'en', 'English', '1'), name: 'sys_choice', element: 'language' });
+        const list = await writer.getChoices('sys_choice', 'language');
+        expect(list.column).toMatchObject({ table: 'sys_choice', choice: '1' });
+        expect(list.choices.map(c => c.value)).toEqual(['en']);
+        expect(req.post).not.toHaveBeenCalled();
+    });
+
+    it('still refuses to write a choice on a schema table', async () => {
+        await expect(writer.setChoice('sys_choice', 'language', options() as never)).rejects.toMatchObject({ code: 'table_not_supported' });
+        await expect(writer.removeChoice('sys_choice', 'language', options() as never)).rejects.toMatchObject({ code: 'table_not_supported' });
+        expect(req.post).not.toHaveBeenCalled();
+    });
+
+    it('refuses a missing column and bad input', async () => {
         await expect(writer.getChoices(TABLE, 'nope')).rejects.toMatchObject({ code: 'column_not_found', detail: { table: TABLE, field: 'nope' } });
-        await expect(writer.getChoices('sys_choice', 'name')).rejects.toMatchObject({ code: 'table_not_supported' });
+        await expect(writer.getChoices('no_such_table', 'name')).rejects.toMatchObject({ code: 'table_not_supported' });
         await expect(writer.getChoices(TABLE, 'a^b')).rejects.toMatchObject({ code: 'invalid_input' });
         await expect(writer.getChoices(TABLE, ELEMENT, { language: 'e n' })).rejects.toMatchObject({ code: 'invalid_input' });
     });
