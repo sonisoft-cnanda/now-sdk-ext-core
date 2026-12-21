@@ -3,6 +3,9 @@ import { Logger } from "../../util/Logger";
 import { ServiceNowRequest } from "../../comm/http/ServiceNowRequest";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { IHttpResponse } from "../../comm/http/IHttpResponse";
+import { isPolicyRefusal } from '../../policy/PolicyRefusal';
+import { EffectiveSchema } from '../table/EffectiveSchema';
+import type { EffectiveColumn } from '../table/TableModels';
 import {
     AddCommentOptions,
     AssignTaskOptions,
@@ -135,7 +138,7 @@ export class TaskOperations {
         };
 
         if (options.closeCode) {
-            body.close_code = options.closeCode;
+            body.close_code = await this._closeCode(options.closeCode);
         }
 
         const response: IHttpResponse<TaskRecordResponse> = await this._tableAPI.put<TaskRecordResponse>(
@@ -175,7 +178,7 @@ export class TaskOperations {
         };
 
         if (options.closeCode) {
-            body.close_code = options.closeCode;
+            body.close_code = await this._closeCode(options.closeCode);
         }
 
         const response: IHttpResponse<TaskRecordResponse> = await this._tableAPI.put<TaskRecordResponse>(
@@ -190,6 +193,34 @@ export class TaskOperations {
         throw new Error(
             `Failed to close incident ${options.sysId}. Status: ${response?.status ?? 'unknown'}`
         );
+    }
+
+    /**
+     * The close code to send, checked against the instance's own list.
+     *
+     * The platform does not reject a close code it does not offer. Seen on a real instance: an incident resolved
+     * with "Solved (Permanently)", a value of older releases, was saved with "Resolved by caller" and the call
+     * reported success. So the value is checked first: a value on the list is sent as given, a label on the list
+     * is sent as its value, and anything else is an error that names the values. When the list cannot be read,
+     * or the column only suggests values, the value is sent as given.
+     */
+    private async _closeCode(given: string): Promise<string> {
+        let choices: EffectiveColumn['choices'];
+        try {
+            const schema = await new EffectiveSchema(this._instance).read('incident', { inlineChoices: 5000 });
+            choices = schema.columns.find(column => column.name === 'close_code')?.choices;
+        } catch (error) {
+            if (isPolicyRefusal(error)) throw error;
+            this._logger.info('The close codes of this instance could not be read; the value is sent as given.');
+            return given;
+        }
+        const values = choices?.values ?? [];
+        if (!values.length || choices?.kind === 'suggestion') return given;
+        if (values.some(choice => choice.value === given)) return given;
+        const labelled = values.filter(choice => choice.label === given);
+        if (labelled.length === 1) return labelled[0].value;
+        const list = values.map(choice => (choice.label && choice.label !== choice.value ? `"${choice.value}" (${choice.label})` : `"${choice.value}"`)).join(', ');
+        throw new Error(`"${given}" is not a resolution code on this instance, and the instance would save another in its place. Use one of: ${list}`);
     }
 
     /**
