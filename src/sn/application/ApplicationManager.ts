@@ -140,10 +140,12 @@ export class ApplicationManager {
     
     const request:HTTPRequest = { method: 'POST', path: this.BATCH_API_URL, headers: { 'Content-Type': 'application/json' }, query: null, json:batchDefinitionRequest, body:null};
     const resp:IHttpResponse<BatchInstallResultResponse> = await this._req.post<BatchInstallResultResponse>(request);
-    if(resp.status == 200){
+    // A response that is not a 200 with a result used to come back as null, and the caller then failed with
+    // "Cannot read properties of null (reading 'result')", which says nothing about the install.
+    if(resp.status == 200 && resp.bodyObject?.result){
         return resp.bodyObject;
     }
-    return null;
+    throw new Error(`The batch install was not accepted (${this.BATCH_API_URL}, HTTP ${resp?.status ?? 'no response'}).`);
    }
 
    private async getBatchProgress(batchInstallResult:BatchInstallResult){

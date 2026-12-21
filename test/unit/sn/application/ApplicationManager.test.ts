@@ -595,6 +595,15 @@ describe('ApplicationManager - Unit Tests', () => {
     // Store Application Management Tests
     // ============================================================
 
+    describe('a batch install the instance does not accept', () => {
+        it('fails with the status, where it used to fail reading a property of null', async () => {
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.post.mockResolvedValue({ data: null, status: 403, statusText: 'Forbidden', headers: {}, config: {}, bodyObject: null } as IHttpResponse<any>);
+            const send = (appManager as unknown as { executeBatchInstallRequest(body: object): Promise<unknown> }).executeBatchInstallRequest.bind(appManager);
+            await expect(send({ name: 'batch', packages: [] })).rejects.toThrow(/^The batch install was not accepted \(.+, HTTP 403\)\.$/);
+        });
+    });
+
     describe('searchApplications', () => {
         it('declares the search a read, so that --read-only does not refuse it', async () => {
             // It travels as a POST. Undeclared, the policy gate classed it as a write.
