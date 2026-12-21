@@ -64,7 +64,8 @@ export class SyslogReader {
             query
         );
         
-        if (response.status === 200 && response.bodyObject?.result) {
+        // Only a list is a result: anything else used to be returned as it came, and read as records.
+        if (response.status === 200 && Array.isArray(response.bodyObject?.result)) {
             this._logger.info(`Retrieved ${response.bodyObject.result.length} syslog records`);
             return response.bodyObject.result;
         }
@@ -95,7 +96,8 @@ export class SyslogReader {
             query
         );
         
-        if (response.status === 200 && response.bodyObject?.result) {
+        // Only a list is a result: anything else used to be returned as it came, and read as records.
+        if (response.status === 200 && Array.isArray(response.bodyObject?.result)) {
             this._logger.info(`Retrieved ${response.bodyObject.result.length} syslog_app_scope records`);
             return response.bodyObject.result;
         }
