@@ -374,17 +374,17 @@ export class TableProfileText {
         if (!wild || (wild.acls.length === 0 && wild.others === 0)) return [];
         const table = profile.table.name;
         const chain = [table, ...profile.table.ancestors.map(parent => parent.name)].join(' or ');
-        const lines = [`  For every table (rules named * and *.*). One decides only where ${chain} has no rule of its own for the operation:`];
         const decided = [
             wild.tableOperations.length ? `the table: ${wild.tableOperations.join(', ')}` : '',
             wild.fieldOperations.length ? `fields without a rule of their own: ${wild.fieldOperations.join(', ')}` : ''
         ].filter(Boolean);
-        lines.push(`    ${decided.length ? `They decide here for ${decided.join('; ')}` : `None decides here: ${table} or a parent has a rule for each operation they cover`}.`);
-        const shown = full ? wild.acls : wild.acls.filter(acl => !acl.shadowed);
-        lines.push(...this.acls(shown, full).map(line => `  ${line}`));
-        const hidden = wild.acls.length - shown.length;
-        const more = [hidden > 0 ? `${hidden} not consulted for ${table}` : '', wild.others > 0 ? `${wild.others} named *.<field> or *.[type], for one field or field type on every table` : ''].filter(Boolean);
-        if (more.length) lines.push(`    Not listed: ${more.join('; ')}${hidden > 0 ? `. ${wording.show(table, 'acls')} lists the first` : ''}.`);
+        const decides = decided.length ? `They decide here for ${decided.join('; ')}` : `None decides here: ${table} or a parent has a rule for each operation they cover`;
+        const total = wild.acls.length + wild.others;
+        // The brief says what they decide in one line: on a real table the list pushed the table's own rules out of the limit.
+        if (!full) return [`  ${total} more are for every table (named *) and decide only where ${chain} has no rule of its own. ${decides}. Listed with: ${wording.show(table, 'acls')}`];
+        const lines = [`  For every table (rules named * and *.*). One decides only where ${chain} has no rule of its own for the operation:`, `    ${decides}.`];
+        lines.push(...this.acls(wild.acls, full).map(line => `  ${line}`));
+        if (wild.others > 0) lines.push(`    Not listed: ${wild.others} named *.<field> or *.[type], for one field or field type on every table.`);
         return lines;
     }
 
@@ -453,7 +453,12 @@ export class TableProfileText {
                 facet.id === 'columns'
                     ? [`${s.mandatory} mandatory`, `${s.reference} reference`, `${s.withChoices} with choices`]
                     : facet.id === 'acls'
-                      ? [`${s.tableLevel} table-level`, `${s.fieldLevel} field-level`, ...(Number(s.shadowed) > 0 ? [`${s.shadowed} not consulted`] : []), ...(Number(s.wildcard) > 0 ? [`${s.wildcard} more for every table (*)`] : [])]
+                      ? [
+                            `${s.tableLevel} table-level`,
+                            `${s.fieldLevel} field-level`,
+                            ...(Number(s.shadowed) > 0 ? [`${s.shadowed} not consulted`] : []),
+                            ...(Number(s.wildcard) > 0 ? [`${s.wildcard} more for every table (*)`] : [])
+                        ]
                       : facet.id === 'form'
                         ? [`${s.view}`, `${s.fields} fields`, ...(views(summary.otherViews as string[] | undefined) ? [`other views: ${views(summary.otherViews as string[] | undefined)}`] : [])]
                         : // Defined on `global`, which applies to every table: counted here, listed with --include-global.

@@ -419,27 +419,30 @@ describe('TableProfileText', () => {
             expect(block(text({}, withWildcard()), 'WHAT EXISTS')).toMatch(/Access controls +4 .* 251 more for every table \(\*\)/);
         });
 
-        it('says when a * rule decides, lists the ones that do, and counts the rest', () => {
+        it('says in one line of the brief how many there are, when one decides, and what lists them', () => {
             const output = block(text({}, withWildcard()), 'ACCESS CONTROLS');
+            expect(output).toContain(
+                '  251 more are for every table (named *) and decide only where incident or task has no rule of its own. They decide here for the table: delete; fields without a rule of their own: create. Listed with: nex table incident --show acls'
+            );
+            // The brief does not list them: on a real table the list pushed the table's own rules out of the limit.
+            expect(output).not.toMatch(/\* +delete +admin/);
+        });
+
+        it('lists every * rule with --show, with the ones that are not consulted marked, and counts the rest', () => {
+            const output = text({ show: ['acls'] }, withWildcard());
             expect(output).toContain('For every table (rules named * and *.*). One decides only where incident or task has no rule of its own for the operation:');
             expect(output).toContain('They decide here for the table: delete; fields without a rule of their own: create.');
             expect(output).toMatch(/\* +delete +admin/);
             expect(output).toMatch(/\*\.\* +create +no role required/);
-            expect(output).not.toMatch(/\* +read +snc_internal/);
-            expect(output).toContain(
-                'Not listed: 1 not consulted for incident; 248 named *.<field> or *.[type], for one field or field type on every table. nex table incident --show acls lists the first.'
-            );
-        });
-
-        it('lists every * rule with --show, with the one that is not consulted marked', () => {
-            expect(text({ show: ['acls'] }, withWildcard())).toMatch(/\* +read +snc_internal · not consulted: incident takes its place/);
+            expect(output).toMatch(/\* +read +snc_internal · not consulted: incident takes its place/);
+            expect(output).toContain('Not listed: 248 named *.<field> or *.[type], for one field or field type on every table.');
         });
 
         it('says so when no * rule decides for the table', () => {
             const profile = withWildcard();
             profile.wildcardAcls!.acls.forEach(entry => Object.assign(entry, { shadowed: true, shadowedBy: 'incident' }));
             Object.assign(profile.wildcardAcls!, { tableOperations: [], fieldOperations: [] });
-            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('None decides here: incident or a parent has a rule for each operation they cover.');
+            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('None decides here: incident or a parent has a rule for each operation they cover. Listed with');
         });
 
         it('prints nothing about * rules when there are none, or when they were not read', () => {
