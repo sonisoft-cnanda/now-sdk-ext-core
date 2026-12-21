@@ -1,11 +1,14 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { flag, parentHidden, Row, SYS_ID, TABLE_NAME, TableReader, text } from './internal/TableReader';
 import { TableReadError } from './TableReadError';
-import type { TableAccess, TableDisplayField, TableHierarchyOptions, TableIdentity, TableRef, TableWarning } from './TableModels';
+import type { TableAccess, TableDisplayField, TableHierarchyOptions, TableIdentity, TableMatch, TableRef, TableSearchOptions, TableSearchResult, TableWarning } from './TableModels';
 
 const MAX_DEPTH = 32;
 const CHILD_NAMES = 25;
 const CHILD_LIMIT = 500;
+const SEARCH_DEFAULT = 25;
+const SEARCH_MAX = 200;
+const SEARCH_READ = 500;
 const TABLE_FIELDS = ['sys_id', 'name', 'label', 'super_class', 'sys_scope', 'sys_scope.scope', 'is_extendable', 'number_ref.prefix',
     'access', 'read_access', 'create_access', 'update_access', 'delete_access', 'ws_access', 'caller_access'];
 
@@ -64,6 +67,63 @@ export class TableHierarchy {
             query = `sys_id=${parent}`;
         }
         throw new TableReadError({ code: 'malformed_response', sourceTable: 'sys_db_object', message: `The hierarchy of ${table} is deeper than ${MAX_DEPTH} tables.` });
+    }
+
+    /**
+     * Tables whose name or label contains `term`, best matches first: an exact name, an exact label, a name or
+     * label that starts with the term, then the rest by name. For a caller who has a label ("Configuration Item")
+     * and needs the name (`cmdb_ci`). No match is an empty list, not an error.
+     *
+     * The rows that come back are checked against the term here: an instance may ignore a term it cannot parse,
+     * and would then return tables that do not match.
+     */
+    public async search(term: string, options: TableSearchOptions = {}): Promise<TableSearchResult> {
+        const wanted = (term ?? '').trim();
+        if (!wanted || wanted.length > 80 || /[\^\r\n]/.test(wanted)) {
+            throw new Error('A table search needs a term of 1 to 80 characters, without ^ or a line break.');
+        }
+        const limit = Math.min(Math.max(Math.trunc(options.limit ?? SEARCH_DEFAULT), 1), SEARCH_MAX);
+        const rows = await this._reader.read('sys_db_object', `nameLIKE${wanted}^ORlabelLIKE${wanted}^ORDERBYname`,
+            ['sys_id', 'name', 'label', 'super_class', 'sys_scope.scope', 'is_extendable'], SEARCH_READ + 1);
+        const truncated = rows.length > SEARCH_READ;
+        const needle = wanted.toLowerCase();
+        const where = (row: Row): TableMatch['matched'] | undefined => {
+            const inName = text(row.name).toLowerCase().includes(needle);
+            const inLabel = text(row.label).toLowerCase().includes(needle);
+            return inName && inLabel ? 'both' : inName ? 'name' : inLabel ? 'label' : undefined;
+        };
+        const found = rows.slice(0, SEARCH_READ).filter(row => TABLE_NAME.test(text(row.name)) && where(row) !== undefined);
+        const rank = (row: Row): number => {
+            const name = text(row.name).toLowerCase();
+            const label = text(row.label).toLowerCase();
+            return name === needle ? 0 : label === needle ? 1 : name.startsWith(needle) ? 2 : label.startsWith(needle) ? 3 : 4;
+        };
+        const ranked = found.map(row => ({ row, rank: rank(row) })).sort((a, b) => a.rank - b.rank || text(a.row.name).localeCompare(text(b.row.name)));
+        const shown = ranked.slice(0, limit).map(entry => entry.row);
+
+        // The parents of the tables shown, by name: super_class is a sys_id.
+        const parentIds = [...new Set(shown.map(row => text(row.super_class)).filter(value => SYS_ID.test(value)))];
+        const parents = new Map<string, { name: string; label: string }>();
+        if (parentIds.length) {
+            const parentRows = await this._reader.read('sys_db_object', `sys_idIN${parentIds.join(',')}`, ['sys_id', 'name', 'label'], parentIds.length);
+            for (const row of parentRows) parents.set(text(row.sys_id), { name: text(row.name), label: text(row.label) });
+        }
+        return {
+            term: wanted,
+            tables: shown.map(row => {
+                const parent = parents.get(text(row.super_class));
+                const extendable = flag(row.is_extendable);
+                return {
+                    name: text(row.name), label: text(row.label), sysId: text(row.sys_id),
+                    ...(parent ? { extends: parent } : {}),
+                    ...(text(row['sys_scope.scope']) ? { scope: text(row['sys_scope.scope']) } : {}),
+                    ...(extendable === undefined ? {} : { extendable }),
+                    matched: where(row) as TableMatch['matched']
+                };
+            }),
+            total: found.length,
+            truncated
+        };
     }
 
     /** The names of the table and its ancestors, the table first. */

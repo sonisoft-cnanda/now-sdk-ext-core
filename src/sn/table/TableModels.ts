@@ -35,6 +35,32 @@ export interface TableDisplayField {
 }
 
 /** What to resolve beyond the table and its ancestors. Each costs one or two requests. */
+/** A table found by a search on names and labels. */
+export interface TableMatch extends TableRef {
+    /** The table it extends, by name and label. Absent for a table that extends nothing. */
+    extends?: { name: string; label: string };
+    /** Scope name of the application that owns the table, when readable. */
+    scope?: string;
+    extendable?: boolean;
+    /** Where the search term was found. */
+    matched: 'name' | 'label' | 'both';
+}
+
+export interface TableSearchOptions {
+    /** How many tables to return, best matches first. Default 25, at most 200. */
+    limit?: number;
+}
+
+/** The tables whose name or label contains a term, best matches first. */
+export interface TableSearchResult {
+    term: string;
+    tables: TableMatch[];
+    /** How many tables matched. When `truncated`, at least this many. */
+    total: number;
+    /** More tables matched than were read (500), so `total` is a lower bound and the ranking covers those read. */
+    truncated: boolean;
+}
+
 export interface TableHierarchyOptions {
     /** Direct child tables. Default true. */
     children?: boolean;
