@@ -118,11 +118,16 @@ describe('SDK session renewal', () => {
         const request = new ServiceNowRequest(new ServiceNowInstance({credential: credential()}));
         await request.get({...read});
         const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+        const noted = jest.spyOn(Logger.prototype, 'info').mockImplementation(() => undefined);
         jest.mocked(fetch).mockImplementation(async () => new Response('{}', {status: 403}));
         await expect(request.get({...read, sensitive: true, expectedStatuses: [403]})).rejects.toThrow('status 403');
+        const failures = () => noted.mock.calls.filter(([message]) => String(message).startsWith('Error during')).length;
         expect(logged).not.toHaveBeenCalled();
+        expect(failures()).toBe(0);
+        // Not the status it said to expect: noted at info. The error thrown carries it, so it is not an error line too.
         await expect(request.get({...read, sensitive: true, expectedStatuses: [404]})).rejects.toThrow('status 403');
-        expect(logged).toHaveBeenCalled();
+        expect(logged).not.toHaveBeenCalled();
+        expect(failures()).toBeGreaterThan(0);
     });
 
     it('renews and retries a read once after a 401', async () => {
