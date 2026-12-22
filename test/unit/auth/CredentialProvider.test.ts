@@ -144,6 +144,7 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation).toContain('cannot confirm that sn-credstore owns');
         expect(failure.remediation).toContain('sn-credstore list');
         expect(failure.remediation).toContain('now-sdk auth --add <instance> --alias fixture');
+        expect(failure.remediation).not.toMatch(/SN_CRED_STORE_ENABLE|--cred-store/);
         // Natively, a locked legacy keyring still reads as a missing alias.
         expect(failure.remediation).toContain('cannot unlock the OS keyring');
     });
@@ -203,7 +204,6 @@ describe('SDK 4.14 credential-store failures', () => {
         const failure = await failureFor(new Error(SDK_MESSAGES.keyringWriteFailed));
         expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
         expect(failure.remediation).toContain('moved nothing');
-        expect(failure.remediation).toContain('sn-credstore import --from keyring');
         expect(failure.remediation).not.toContain('could not be read');
         // With an env key now-sdk never reads the keyring copy, so the alias would look missing.
         expect(failure.remediation).not.toMatch(/\bset SN_SDK_KEY_SOURCE=env/i);
@@ -284,7 +284,20 @@ describe('SDK 4.14 credential-store failures', () => {
         expect(failure.remediation).toContain('left the stored credentials unchanged');
         expect(failure.remediation).not.toContain('intact');
         expect(failure.remediation).toContain('SN_SDK_KEY_SOURCE=env');
-        expect(failure.remediation).toContain('sn-credstore import --from now-sdk');
+    });
+
+    it.each([
+        ['keyUnreadable', 'now-sdk'],
+        ['resetDeclined', 'now-sdk'],
+        ['keyringWriteFailed', 'keyring'],
+    ] as const)('gives current bundled and standalone migration steps for %s', async (name, source) => {
+        const failure = await failureFor(new Error(SDK_MESSAGES[name]));
+        expect(failure.code).toBe('NEX_AUTH_STORE_UNAVAILABLE');
+        expect(failure.remediation).toContain(`nex auth import --from ${source}`);
+        expect(failure.remediation).toContain(`nex-mcp-auth import --from ${source}`);
+        expect(failure.remediation).toContain('Unset `SN_CRED_STORE_DISABLE` in the Nex or MCP environment');
+        expect(failure.remediation).toContain(`sn-credstore import --from ${source}`);
+        expect(failure.remediation).not.toMatch(/SN_CRED_STORE_ENABLE|--cred-store/);
     });
 
     it('forwards the remediation of typed sn-credstore errors, not their message', async () => {

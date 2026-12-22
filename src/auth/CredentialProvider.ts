@@ -38,8 +38,13 @@ const SDK_STORE = '~/.now-sdk/credentials.enc (or SN_SDK_CREDENTIALS_DIR)';
 const LOCKED_LEGACY_KEYRING = 'If the alias was stored by now-sdk 4.13 or older and this session cannot unlock ' +
     'the OS keyring (SSH, systemd, CI, a locked wallet), the SDK reports it as missing: run from a session where the ' +
     'keyring unlocks.';
-const HEADLESS_HINT = 'For headless use, import the credentials once from a desktop session with ' +
-    '`sn-credstore import --from now-sdk` and run with sn-credstore (nex --cred-store, or SN_CRED_STORE_ENABLE=1 for the MCP server).';
+
+function headlessHint(source: 'now-sdk' | 'keyring'): string {
+    return 'For headless use, import from a session that can read the SDK credentials. ' +
+        `Run \`nex auth import --from ${source}\` for Nex or \`nex-mcp-auth import --from ${source}\` for MCP. ` +
+        'Unset `SN_CRED_STORE_DISABLE` in the Nex or MCP environment to use the bundled store. ' +
+        `For standalone use, run \`sn-credstore import --from ${source}\` and configure the application to use sn-credstore.`;
+}
 
 /**
  * The alias as a command argument: itself when a shell passes it through
@@ -72,18 +77,18 @@ const SDK_FAILURES: ReadonlyArray<{
         code: 'NEX_AUTH_ALIAS_NOT_FOUND',
         remediation: alias => {
             const missing = `No stored credentials for alias ${JSON.stringify(alias)} in the`;
-            const credstore = 'Check with `sn-credstore list`; import aliases added with now-sdk via ' +
+            const credstore = 'with `sn-credstore list`. Import aliases added with now-sdk via ' +
                 `\`sn-credstore import --from now-sdk\` when ${SDK_STORE} exists, otherwise \`--from keyring\`, or add ` +
                 `it with \`now-sdk-x auth --add <instance> --alias ${aliasArg(alias)}\`.`;
             switch (storageOwner()) {
             case 'sn-credstore':
-                return `${missing} sn-credstore store this process uses. ${credstore}`;
+                return `${missing} sn-credstore store this process uses. Check ${credstore}`;
             case 'unknown':
                 return `${missing} credential store this process reads. ${CREDSTORE_ACTIVE_ENV_VAR} is set, but this ` +
                     'process cannot confirm that sn-credstore owns its credential storage; the variable may be inherited ' +
-                    'from a parent that ran with it. If this process runs with sn-credstore (nex --cred-store, or ' +
-                    `SN_CRED_STORE_ENABLE=1): ${credstore} Otherwise the SDK's own store was read. ` +
-                    `${LOCKED_LEGACY_KEYRING} If not, add it with \`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`.`;
+                    `from a parent that ran with it. If the sn-credstore shim is active, check ${credstore} ` +
+                    `To add the alias to the SDK store, use \`now-sdk auth --add <instance> --alias ${aliasArg(alias)}\`. ` +
+                    LOCKED_LEGACY_KEYRING;
             default:
                 // Ambiguous without the shim: a locked legacy keyring looks exactly like a missing alias.
                 return `${missing} SDK credential store. ${LOCKED_LEGACY_KEYRING} ` +
@@ -138,7 +143,7 @@ const SDK_FAILURES: ReadonlyArray<{
             'key is in an OS keyring this session cannot unlock (SSH, systemd, CI, a container, or a locked wallet). ' +
             'The lookup left the stored credentials unchanged; do not delete them. Run from a session where the ' +
             'keyring unlocks, or, if now-sdk was set up with SN_SDK_KEY_SOURCE=env, set the same SN_SDK_KEY_SOURCE ' +
-            `and SN_SDK_ENCRYPTION_KEY for this process. ${HEADLESS_HINT}`,
+            `and SN_SDK_ENCRYPTION_KEY for this process. ${headlessHint('now-sdk')}`,
     },
     {
         // A lookup reaches this from the SDK's first-run migration: it read the pre-4.14
@@ -150,10 +155,9 @@ const SDK_FAILURES: ReadonlyArray<{
         // reads the older keyring copy, so the same alias would then look missing.
         remediation: () => 'now-sdk 4.14+ could not save its encryption key to the OS keyring while moving the ' +
             `credentials into ${SDK_STORE}, so it moved nothing; the credentials stored by the older now-sdk are ` +
-            'still in the OS keyring. Run once from a session where the keyring is writable. For headless use, ' +
-            'import them once from a desktop session with `sn-credstore import --from keyring` and run with ' +
-            'sn-credstore (nex --cred-store, or SN_CRED_STORE_ENABLE=1 for the MCP server). Switching now-sdk to ' +
-            'SN_SDK_KEY_SOURCE=env does not help here: with an env key it no longer reads the older keyring copy.',
+            'still in the OS keyring. Run once from a session where the keyring is writable. Switching now-sdk to ' +
+            'SN_SDK_KEY_SOURCE=env does not help here because now-sdk only reads that older copy in keyring mode. ' +
+            headlessHint('keyring'),
     },
     {
         pattern: /is not set, but encrypted credentials exist at|Could not decrypt the stored credentials at .* with SN_SDK_ENCRYPTION_KEY/,
