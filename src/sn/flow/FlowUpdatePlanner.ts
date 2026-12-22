@@ -342,7 +342,7 @@ function errorText(error: unknown): string {
 }
 
 function withNothingWritten(message: string): string {
-    const trimmed = message.trim().replace(/\s+$/, "");
+    const trimmed = message.trim();
     if (/nothing was written\.?$/i.test(trimmed)) return trimmed;
     return `${/[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`} ${NOTHING_WRITTEN}`;
 }

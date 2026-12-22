@@ -242,7 +242,7 @@ export interface FlowExportStepRef {
  * variable, a subflow input) or a step whose order another nested step shares is left as written. Pure.
  */
 export function pillsByOrder(value: string, steps: readonly FlowExportStepRef[]): string {
-    return String(value).replace(/\{\{([^}.]+)\./g, (match: string, ui: string) => {
+    return String(value).replace(/\{\{([^{}.]+)\./g, (match: string, ui: string) => {
         const order = steps.find(step => step.ui === ui)?.order;
         return order && steps.filter(step => step.order === order).length === 1 ? `{{step_${order}.` : match;
     });

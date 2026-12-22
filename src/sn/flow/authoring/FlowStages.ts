@@ -85,7 +85,13 @@ function isNonNegativeInteger(value: unknown): value is number {
  *.
  */
 export function stageValueFromLabel(label: string): string {
-    return String(label).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    const value = String(label).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    // Trim leading and trailing "_" without a regex anchored at the end (linear on long "_" runs).
+    let start = 0;
+    let end = value.length;
+    while (start < end && value[start] === "_") start++;
+    while (end > start && value[end - 1] === "_") end--;
+    return value.slice(start, end);
 }
 
 /**

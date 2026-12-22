@@ -29,7 +29,8 @@ import { inputRawValue } from "./FlowReadback";
  * observed, so such a pill is refused rather than guessed.
  */
 
-const PILL = /\{\{([^}]+)\}\}/g;
+// No `{` inside a pill body: keeps the match linear on inputs like "{{{{{{".
+const PILL = /\{\{([^{}]+)\}\}/g;
 
 /** Catch and Top Level Catch expose the error status. */
 const CATCH_PILLS: ReadonlyArray<Record<string, unknown>> = Object.freeze([

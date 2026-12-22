@@ -86,7 +86,30 @@ export const CONDITION_INPUT_NAMES: readonly string[] = Object.freeze(["conditio
 export const DEFAULT_TRIGGER_METADATA = "{}";
 
 /** A single `<field><operator><value>` condition. */
-const SIMPLE_CONDITION_RE = /^([A-Za-z_][A-Za-z0-9_.]*?)(STARTSWITH|ENDSWITH|NOT LIKE|LIKE|ISNOTEMPTY|ISEMPTY|!=|=|IN)([^,^]*)$/;
+/** Operators of the simple condition subset, longest first so `NOT LIKE` wins over `LIKE`. */
+const SIMPLE_CONDITION_OPERATORS: readonly FlowSimpleConditionOperator[] =
+    ["STARTSWITH", "ENDSWITH", "NOT LIKE", "ISNOTEMPTY", "ISEMPTY", "LIKE", "!=", "=", "IN"] as FlowSimpleConditionOperator[];
+
+/**
+ * Split `<field><operator><term>` the way a lazy `^(field)(op)([^,^]*)$` would, without a backtracking
+ * regex: the shortest field followed by an operator wins. Linear in the condition's length for each
+ * operator, so a long crafted condition cannot make it slow.
+ */
+function splitSimpleCondition(condition: string): { field: string; operator: FlowSimpleConditionOperator; term: string } | null {
+    const fieldMatch = /^[A-Za-z_][A-Za-z0-9_.]*/.exec(condition);
+    if (!fieldMatch) return null;
+    const longestField = fieldMatch[0].length;
+    for (let end = 1; end <= longestField; end++) {
+        const rest = condition.slice(end);
+        for (const operator of SIMPLE_CONDITION_OPERATORS) {
+            if (!rest.startsWith(operator)) continue;
+            const term = rest.slice(operator.length);
+            if (term.includes(",") || term.includes("^")) continue;
+            return { field: condition.slice(0, end), operator, term };
+        }
+    }
+    return null;
+}
 
 const SPEC_KEYS: readonly string[] = ["type", "template", "table", "condition", "inputs"];
 
@@ -202,13 +225,13 @@ export function parseSimpleCondition(condition: string | null | undefined): Flow
     if (typeof condition !== "string") {
         throw new Error("Trigger condition must be a string.");
     }
-    const match = SIMPLE_CONDITION_RE.exec(condition);
+    const match = splitSimpleCondition(condition);
     if (!match) {
         throw new Error("Trigger condition uses an unsupported encoded-query condition subset: " +
             "it must be one predicate (field, one of STARTSWITH ENDSWITH NOT LIKE LIKE ISNOTEMPTY ISEMPTY != = IN, " +
             "and a term without a comma or caret).");
     }
-    return { field: match[1], operator: match[2] as FlowSimpleConditionOperator, term: match[3] };
+    return match;
 }
 
 /**
