@@ -156,6 +156,7 @@ export * from './sn/syslog/SyslogReader.js';
 export * from './sn/syslog/SyslogRecord.js';
 export * from './sn/table/EffectiveSchema.js';
 export * from './sn/table/QueryFields.js';
+export * from './sn/table/RecordPages.js';
 export * from './sn/table/TableAccessControls.js';
 export * from './sn/table/TableAccessModels.js';
 export * from './sn/table/TableForm.js';
