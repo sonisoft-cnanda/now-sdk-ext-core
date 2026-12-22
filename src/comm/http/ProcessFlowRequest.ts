@@ -5,13 +5,18 @@ import { HTTPRequest } from "./HTTPRequest";
 import { IHttpResponse } from "./IHttpResponse";
 import { ServiceNowRequest } from "./ServiceNowRequest";
 import { PROCESSFLOW_API_BASE } from "../../constants/ServiceNow";
+import { Requirement } from "../../policy/PolicyTypes";
 
 /**
  * HTTP wrapper for the ServiceNow ProcessFlow REST API (`/api/now/processflow/`).
  *
- * Provides typed GET and POST methods with path interpolation for operations
- * such as retrieving flow definitions, testing flows, and other Flow Designer
- * REST interactions.
+ * Provides typed GET, POST, PUT and DELETE methods with path interpolation for
+ * operations such as retrieving flow definitions, testing flows, creating flow
+ * shells and flow versions, and other Flow Designer REST interactions.
+ *
+ * POST and PUT accept an optional `requires` declaration that is copied onto the
+ * request for the permission gate (`policy/internal/Classify.ts`). Leave it unset
+ * for a write; set it only where the verb would classify the call wrongly.
  *
  * Usage:
  * ```ts
@@ -54,15 +59,43 @@ export class ProcessFlowRequest {
      * @param pathVars Variables to interpolate into the path template
      * @param query Optional query parameters
      * @param body JSON body to send
+     * @param requires Optional permission declaration for the gate; unset means the verb default (write)
      */
-    public async post<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, body?: object): Promise<IHttpResponse<T>> {
+    public async post<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, body?: object, requires?: Requirement): Promise<IHttpResponse<T>> {
         const uri = this._buildUri(pathTemplate, pathVars);
-        return this._doRequest<T>(uri, "post", query ?? null, body ?? null);
+        return this._doRequest<T>(uri, "post", query ?? null, body ?? null, requires);
     }
 
-    private _doRequest<T>(uri: string, httpMethod: string, query: Record<string, string> | null, bodyData: object | null): Promise<IHttpResponse<T>> {
+    /**
+     * PUT to a resource on the processflow API. Same shape as {@link post}.
+     * @param pathTemplate Path template relative to /api/now/processflow/
+     * @param pathVars Variables to interpolate into the path template
+     * @param query Optional query parameters
+     * @param body JSON body to send
+     * @param requires Optional permission declaration for the gate; unset means the verb default (write)
+     */
+    public async put<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, body?: object, requires?: Requirement): Promise<IHttpResponse<T>> {
+        const uri = this._buildUri(pathTemplate, pathVars);
+        return this._doRequest<T>(uri, "put", query ?? null, body ?? null, requires);
+    }
+
+    /**
+     * DELETE a resource on the processflow API. Sends no body; classified as a write.
+     * @param pathTemplate Path template relative to /api/now/processflow/
+     * @param pathVars Variables to interpolate into the path template
+     * @param query Optional query parameters
+     */
+    public async delete<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>): Promise<IHttpResponse<T>> {
+        const uri = this._buildUri(pathTemplate, pathVars);
+        return this._doRequest<T>(uri, "delete", query ?? null, null);
+    }
+
+    private _doRequest<T>(uri: string, httpMethod: string, query: Record<string, string> | null, bodyData: object | null, requires?: Requirement): Promise<IHttpResponse<T>> {
         const req: ServiceNowRequest = new ServiceNowRequest(this._snInstance as ServiceNowInstance);
         const request: HTTPRequest = { path: uri, method: httpMethod, headers: this._headers, query: query, body: null, json: bodyData };
+        if (requires) {
+            request.requires = requires;
+        }
         return req.executeRequest<T>(request);
     }
 

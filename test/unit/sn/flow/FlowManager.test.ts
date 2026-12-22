@@ -1916,6 +1916,13 @@ describe('FlowManager - Unit Tests', () => {
             expect(result.errorCode).toBe(0);
         });
 
+        it('rethrows a policy refusal of the copy instead of returning a failure', async () => {
+            jest.spyOn(flowMgr as any, '_resolveFlowIdentifier').mockResolvedValueOnce({ sysId: 'a96b7fd593d51b10aacd7bfdfaba1062', name: 'global.test_flow' });
+            const refusal = policyRefusal({ allowed: false, verbs: ['write'], decidingLayer: 'deny-write' } as any);
+            mockRequestHandler.post.mockRejectedValueOnce(refusal);
+            await expect(flowMgr.copyFlow({ sourceFlowId: 'a96b7fd593d51b10aacd7bfdfaba1062', name: 'Copy', targetScope: 'global' })).rejects.toBe(refusal);
+        });
+
         it('should send correct payload and query parameters', async () => {
             jest.spyOn(flowMgr as any, '_resolveFlowIdentifier').mockResolvedValueOnce({
                 sysId: SOURCE_FLOW_SYS_ID, name: 'global.source_flow'

@@ -185,6 +185,7 @@ try {
 - [App Repository](./AppRepoApplication.md) - Repository install and publish operations
 - [ATF Test Executor](./ATFTestExecutor.md) - Automated test execution
 - [Flow Definitions](./FlowDefinitions.md) - Read flow, subflow and action definitions as JSON
+- [Flow Authoring](./FlowAuthoring.md) - Create, edit, export, publish, test, copy and delete flows from a manifest; custom actions; why a flow ran
 - [Table Behavior Discovery](./TableBehaviorDiscovery.md) - Table automation, field requirements, batched details and bounded dependencies
 - [Workflow Manager](./WorkflowManager.md) - Check out, edit, add activities to and publish legacy workflows
 - [Legacy Workflow Internals](./LegacyWorkflowInternals.md) - How legacy workflows and the Workflow Editor work underneath

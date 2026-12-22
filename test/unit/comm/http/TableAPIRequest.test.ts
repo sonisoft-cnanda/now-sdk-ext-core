@@ -173,6 +173,45 @@ describe('TableAPIRequest', () => {
         });
     });
 
+    describe('DELETE', () => {
+        it('should send DELETE to the record URL with no query or body', async () => {
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.delete.mockResolvedValue({ ...mockSuccessResponse, status: 204, data: null, bodyObject: null });
+
+            const response = await tableAPI.delete('sys_hub_flow', 'a96b7fd593d51b10aacd7bfdfaba1062');
+
+            const callArgs = mockRequestHandler.delete.mock.calls[0][0] as any;
+            expect(callArgs.path).toBe('/api/now/table/sys_hub_flow/a96b7fd593d51b10aacd7bfdfaba1062');
+            expect(callArgs.method).toBe('delete');
+            expect(callArgs.query).toBeNull();
+            expect(callArgs.json).toBeNull();
+            expect(response.status).toBe(204);
+        });
+
+        it('should encode the sys_id so it cannot change the path', async () => {
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.delete.mockResolvedValue(mockSuccessResponse);
+
+            await tableAPI.delete('incident', '../sys_user/abc');
+
+            const callArgs = mockRequestHandler.delete.mock.calls[0][0] as any;
+            expect(callArgs.path).toBe('/api/now/table/incident/..%2Fsys_user%2Fabc');
+        });
+
+        it('should refuse a blank table or sys_id without sending', async () => {
+            await expect(tableAPI.delete('incident', ' ')).rejects.toThrow('required');
+            await expect(tableAPI.delete('', 'abc')).rejects.toThrow('required');
+            expect(mockRequestHandler.delete).not.toHaveBeenCalled();
+        });
+
+        it('should throw when request throws', async () => {
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.delete.mockRejectedValue(new Error('Error during request. Status: 403 Body: x'));
+
+            await expect(tableAPI.delete('sys_hub_flow', 'abc')).rejects.toThrow('Status: 403');
+        });
+    });
+
     describe('PATCH', () => {
         it('should construct correct URL with sys_id appended', async () => {
             // Note: PATCH is defined on TableAPIRequest but not supported by

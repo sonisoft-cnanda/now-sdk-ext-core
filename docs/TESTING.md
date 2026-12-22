@@ -452,6 +452,79 @@ npm test -- --runInBand
 4. Set up coverage thresholds
 5. Add performance benchmarks
 
+## Flow authoring live suites
+
+Seven integration suites under `test/integration/sn/flow/` exercise the flow authoring API
+([FlowAuthoring.md](./FlowAuthoring.md)) against a real instance. They create, publish and run
+flows, and insert incidents, so they are **opt-in** and are **skipped** by a plain
+`npm run test:integration`.
+
+### Running them
+
+```bash
+SN_CRED_STORE=file FLOW_AUTHORING_LIVE=1 SN_INSTANCE_ALIAS=dev528548 \
+  npm run test:integration -- test/integration/sn/flow/FlowRun_IT.test.ts
+```
+
+| Variable | Purpose |
+| --- | --- |
+| `FLOW_AUTHORING_LIVE=1` | The opt-in. Without it, each suite logs `skipped: FLOW_AUTHORING_LIVE is not 1` and runs as `describe.skip`. |
+| `SN_INSTANCE_ALIAS` | The credential alias to use. It must be in the allow-list. The default (`test/test_utils/test_config.ts`) is `dev206299`. |
+| `SN_CRED_STORE=file` | Reads the alias from the sn-credstore file store, as for other live checks (see [SDK_UPGRADE_ROUTINE.md](./SDK_UPGRADE_ROUTINE.md)). |
+
+Pass several suite paths to run them together. Each scenario has a timeout of one to five minutes.
+
+### The guard
+
+`test/integration/sn/flow/authoring/guard.ts` decides whether a suite may run.
+
+- **`preflight` (before any instance call).** It requires `FLOW_AUTHORING_LIVE=1`, and the alias
+  must be in `ALLOWED_ALIASES`, a constant in that file (currently `dev528548` and `dev206299`).
+  The credential store on a workstation also holds customer aliases, so the allow-list is a
+  reviewed code change and never an environment variable.
+- **`connect` (before any write).** It throws unless all three of these hold:
+  - the alias resolves to `https://<alias>.service-now.com`;
+  - that host is a personal developer instance (`dev<digits>.service-now.com`);
+  - the signed-in user holds an active `admin` role.
+
+  It does not use `glide.installation.production`, because developer instances report it as
+  `true`.
+
+### What each suite creates
+
+| Suite | Exercises | Creates |
+| --- | --- | --- |
+| `FlowAuthoring_IT` | The primitives: a draft shell; a patch under the creation lease; an Autosave version and its capture; a patch refused once the lease is released; a stage under an acquired lease; delete with inventory (only a `DELETE` row stays in the set) | One draft flow |
+| `FlowManifest_IT` | `createFlowFromManifest`: a dry run (writes nothing); an invalid input refused before any write; trigger, actions and pills; If with a nested action; stages; `errorHandling`; a flow variable; a subflow and a flow that calls it | Seven draft flows and subflows (the dry run and the refused manifest create none) |
+| `FlowRun_IT` | Health of a draft; test-run against an incident (both payload shapes); publish readiness; publish refused under deny-execute; publish and capture; a real incident insert runs it; a non-matching one does not; republish; subflow publish | One flow, one subflow, their snapshots, incidents and flow contexts |
+| `FlowEdit_IT` | `FlowUpdater`: preview, action input, trigger condition, inserted action. Export and re-create. `FlowManifestUpdater`: unchanged, one change, step kept, partial. Refusing a published flow | Three flows (one published), one snapshot |
+| `FlowPublishedEdit_IT` | `allowPublished`: the published behaviour still runs after the edit, and the edited behaviour runs after a republish | One published flow, its snapshot, incidents and contexts |
+| `FlowDiagnose_IT` | `FlowWhy` on a matching record, a non-matching record and a record created before publish; `FlowExecutionReporter` report and list | One published flow, its snapshot, three incidents and contexts |
+| `FlowExtras_IT` | `FlowExecutionSettings` (preview, FULL, back to BASIC); `FlowCopier.copyVerified`; `ActionDesigner` create, read, update, test and delete of a script-step action | Two flows (source and copy), a `sys_flow_execution_setting` row, a custom action and its test context |
+
+### Cleanup
+
+`test/integration/sn/flow/authoring/markers.ts` holds the cleanup rules:
+
+- **One update set per run.** Each suite saves the user's working set, creates
+  `nex-it flow <marker> (test only, do not promote)` and makes it current.
+- **Every record is marked.** Each record the suite creates carries the run marker
+  `nexit-flow-<yyyymmddhhmmss>-<4 hex>` in its name or short description.
+- **Every record is registered by exact sys_id** (`CreatedRegistry`) as soon as the id is known,
+  so cleanup still works after a failure part-way through a step. Cleanup never deletes by query.
+- **Deletion follows dependency order:** `sys_flow_context`, then `incident`,
+  `sys_flow_execution_setting`, `sys_hub_flow`, `sys_hub_flow_snapshot`, and
+  `sys_hub_action_type_definition`. Within one table, the newest record goes first, because the
+  instance refuses to delete a subflow that is still called.
+- **How records are removed:**
+  - flows through `FlowRemover.delete` with `allowActive`;
+  - custom actions through `ActionDesigner.deleteAction`;
+  - everything else through the Table API.
+- **`runAll` runs every cleanup step** even when one fails, then rethrows the first failure with a
+  count of the others.
+- **At the end**, the run's update set is set to **Ignore**, the previous working set is restored,
+  and the suite asserts that none of its marked records (flows, and as applicable snapshots, incidents or actions) is left.
+
 ---
 
 For more information, see:

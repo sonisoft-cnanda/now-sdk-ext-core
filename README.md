@@ -23,6 +23,7 @@ A comprehensive TypeScript library that extends the ServiceNow SDK with powerful
 - ⚡ **Batch Operations** - Bulk create/update with variable substitution and query-based bulk operations
 - 🔧 **Workflow Management** - Create complete workflows programmatically
 - 🐞 **Flow Debugger** - Step through a flow or subflow with Workflow Studio's debugger: breakpoints, step into subflows, runtime step data
+- 🧩 **[Flow Authoring](docs/FlowAuthoring.md)** - Create, edit, export, publish, test and delete Flow Designer flows from a JSON manifest, with every write read back and its update-set capture checked
 - 📌 **Task Operations** - Add comments, assign tasks, resolve/close incidents
 - 🔗 **Script Sync** - Bidirectional sync of scripts between local files and instance
 - 📈 **Aggregate Queries** - COUNT, AVG, MIN, MAX, SUM with GROUP BY via Stats API

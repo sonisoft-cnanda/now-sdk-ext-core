@@ -195,6 +195,70 @@ function exportedNames(): string[] {
         expect(names).toContain('FlowActionResult');
     });
 
+    it('exports the GraphQL transport and keeps its document classifier internal (NSE-113)', () => {
+        const names = exportedNames();
+        for (const name of ['GraphQLRequest', 'GraphQLRequestError', 'GraphQLError', 'GraphQLResponse', 'GraphQLQueryOptions',
+            'GraphQLMutateOptions', 'graphQLErrors', 'assertGraphQLSuccess', 'toGraphQLLiteral', 'toGraphQLInputObject'])
+            expect(names).toContain(name);
+        expect(names).not.toContain('isReadOnlyGraphQLDocument');
+    });
+
+    it('exports the flow authoring primitives and their contracts (NSE-114, 115, 124, 125, 126, 132)', () => {
+        const names = exportedNames();
+        for (const name of [
+            'FlowAuthoringManager', 'CreateFlowDraftOptions', 'CreateFlowDraftResult', 'DeleteFlowDraftResult', 'FlowPatch',
+            'FlowPatchResult', 'FlowDefinitionReadResult', 'ApplyFlowPatchOptions', 'buildFlowPatchDocument', 'extractInsertedIdentities',
+            'FlowPatchError', 'isFlowPatchError', 'verifyStepReadback', 'verifyInsertedIdentities',
+            'FlowEditLease', 'FlowSafeEdit', 'FlowSafeEditError', 'FlowSafeEditStatus', 'FlowSafeEditErrorCode', 'FlowCreateLeaseOutcome',
+            'FlowVersions', 'FlowVersionError', 'FlowVersionRecord', 'CreateFlowVersionOptions',
+            'FlowCaptureVerifier', 'FlowCaptureError', 'FlowCaptureReport', 'FlowCaptureStatus', 'FlowCaptureContext',
+            'FlowRemover', 'FlowDeleteError', 'DeleteFlowOptions', 'DeleteFlowResult', 'FlowOwnedCounts', 'FLOW_INVENTORY_TABLES',
+        ]) expect(names).toContain(name);
+        expect(names).not.toContain('readProcessFlowResult');
+    });
+
+    it('exports flow step builders and the manifest composer (NSE-116..NSE-123)', () => {
+        const names = exportedNames();
+        for (const name of [
+            'buildTypedInputs', 'buildActionInsert', 'resolveActionType', 'flowDesignParameter', 'FLOW_DESIGN_PARAMETER_FIELDS',
+            'buildTriggerInputs', 'buildTriggerInsert', 'SUPPORTED_TRIGGER_TYPES', 'UnresolvedPillError', 'AmbiguousPillError',
+            'planLabelCache', 'FLOW_LOGIC_DEFINITIONS', 'planFlowLogicInserts', 'buildSubflowInputInserts', 'resolveSubflow',
+            'buildFlowVariableInserts', 'buildStageInserts', 'validateFlowManifest', 'FlowManifest', 'CreateFlowFromManifestOptions',
+            'CreateFlowFromManifestResult',
+        ]) expect(names).toContain(name);
+    });
+
+    it('exports flow publishing, health and record tests (NSE-130, NSE-131, NSE-140)', () => {
+        const names = exportedNames();
+        for (const name of ['FlowPublisher', 'FlowPublishError', 'PublishFlowOptions', 'PublishFlowResult', 'ActivateArtifactsResult',
+            'FlowHealth', 'FlowHealthError', 'FlowStatusResult', 'FlowPublishReadiness', 'StoredFlowTrigger', 'decodeGzipJson',
+            'FlowRecordTester', 'TestFlowWithRecordOptions', 'TestSubflowOptions', 'FlowTestOutcome', 'FlowTestPayloadShape'])
+            expect(names).toContain(name);
+        expect(names).not.toContain('requestErrorBody');
+    });
+
+    it('exports draft flow editing and manifest export (NSE-127, NSE-136)', () => {
+        const names = exportedNames();
+        for (const name of ['FlowUpdater', 'FlowUpdateError', 'FlowChangeSet', 'FlowUpdateOptions', 'FlowUpdateResult', 'FlowUpdateTarget',
+            'verifyFlowReadback', 'FlowManifestExporter', 'exportDefinitionToManifest', 'toCreateManifest', 'FlowExportResult'])
+            expect(names).toContain(name);
+    });
+
+    it('exports manifest updates and published-flow edits (NSE-128, NSE-129)', () => {
+        const names = exportedNames();
+        for (const name of ['FlowManifestUpdater', 'FlowUpdatePlanner', 'planFlowUpdate', 'reduceFlowManifest', 'validateFlowUpdateManifest',
+            'updateFlowFromManifest', 'FlowUpdatePlan', 'FlowChange', 'readFlowRuntimeState', 'compareFlowRuntime', 'FlowRuntimeState',
+            'FlowRuntimeComparison']) expect(names).toContain(name);
+    });
+
+    it('exports custom actions, flow diagnostics, settings and verified copy (NSE-133..NSE-141)', () => {
+        const names = exportedNames();
+        for (const name of ['ActionDesigner', 'ActionDesignError', 'validateActionDefinition', 'verifyActionDefinition', 'ActionDefinition',
+            'ActionSaveResult', 'ActionTestResult', 'FlowWhy', 'FlowWhyError', 'FlowWhyResult', 'analyzeTriggerCondition', 'FlowExecutionReporter',
+            'FlowExecutionReportResult', 'FlowExecutionSettings', 'FlowSettingsError', 'FlowSettingsResult', 'FlowCopier', 'FlowCopyError',
+            'FlowCopyVerifiedResult']) expect(names).toContain(name);
+    });
+
     it('does not export SessionManager', () => {
         // Deliberately internal (removed from the barrel in f5379e4). ctix used
         // to re-add it on every full build; the barrel is hand-authored now so
