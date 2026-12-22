@@ -243,11 +243,13 @@ export class RequestHandler implements IRequestHandler{
         
         const resp = await makeRequest(config);
         if (resp.status === 401 && this._authHandler.ensureSession) {
+            this._authHandler.rejectTransport?.((config as {auth: unknown}).auth);
             const requirement = classify(request);
             const stateful = /\/(?:impersonate|debugger|scripttracer)(?:\/|$)/.test(request.path);
             await resp.body?.cancel();
             if (!retried && !stateful && requirement.verbs.length === 0 && requirement.target === 'instance') {
-                await this._authHandler.ensureSession(true);
+                if (this._authHandler.ensureTransport) await this._authHandler.ensureTransport(true);
+                else await this._authHandler.ensureSession(true);
                 return this.doRequest<T>(request, true);
             }
             throw new SessionAuthError('NEX_SESSION_EXPIRED', 'Session authentication failed. Renew at a safe boundary; this operation was not replayed.');
@@ -431,7 +433,8 @@ export class RequestHandler implements IRequestHandler{
         // construct their own ServiceNowRequest. A second chokepoint elsewhere would
         // only be a second thing to keep in sync.
         this.assertPermitted(request);
-        await this._authHandler.ensureSession?.();
+        if (this._authHandler.ensureTransport) await this._authHandler.ensureTransport();
+        else await this._authHandler.ensureSession?.();
         this.assertSessionMatchesBoundInstance();
 
         const config = {
@@ -457,6 +460,16 @@ export class RequestHandler implements IRequestHandler{
         config.method = request.method;
         if (request.redirect) (config as { redirect?: HTTPRequest["redirect"] }).redirect = request.redirect;
 
+        const transport = this._session as { type?: string; instanceUrl?: string } | undefined;
+        if (transport?.type === 'oauth') {
+            const target = new URL(request.path, transport.instanceUrl);
+            if (target.origin !== transport.instanceUrl || !target.pathname.startsWith('/api/') ||
+                target.username || target.password || /\/(?:impersonate|debugger|scripttracer)(?:\/|$)/i.test(target.pathname)) {
+                throw new SessionAuthError('NEX_AUTH_INVALID', 'Machine credentials require a same-instance REST API path without user session operations.');
+            }
+            // Do not follow redirects with a machine identity.
+            (config as { redirect: string }).redirect = 'error';
+        }
         return {config: config};
     }
 

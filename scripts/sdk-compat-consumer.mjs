@@ -11,6 +11,10 @@ const root = resolve(new URL('..', import.meta.url).pathname);
 // the downstream fixture checks the SDK core actually declares.
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const credstoreFloor = manifest.optionalDependencies['@sonisoft/sn-credstore'].replace(/^[\^~]/, '');
+// Keep the release check on the declared floor. An explicit local pack lets
+// sibling changes be exercised before their first coordinated publication.
+const candidate = process.env.SDK_COMPAT_CREDSTORE_TARBALL;
+const storeSpec = candidate ? resolve(candidate) : `@sonisoft/sn-credstore@${credstoreFloor}`;
 const sdkPin = manifest.dependencies['@servicenow/sdk'];
 const cliVersion = process.env.SDK_COMPAT_CLI_VERSION || 'latest';
 const output = await mkdtemp(join(tmpdir(), 'sdk-compat-'));
@@ -67,7 +71,7 @@ assert.equal(typeof sdkAuth.getCredentials, 'function');
     run('node', ['check.mjs'], bare);
 
     const optIn = await fixture('opt-in');
-    run('npm', ['install', '--ignore-scripts', tarball, `@sonisoft/sn-credstore@${credstoreFloor}`], optIn);
+    run('npm', ['install', '--ignore-scripts', tarball, storeSpec], optIn);
     const storePath = join(optIn, 'state', 'credentials.json');
     await writeFile(join(optIn, 'check.mjs'), `
 import assert from 'node:assert/strict';
@@ -86,6 +90,31 @@ assert.equal(typeof storeCredentials, 'function');
         SN_CRED_STORE_PATH: storePath,
     });
 
+    // New process with no preload or shim. A fresh regular OAuth grant must be
+    // usable even when the host has no display, SDK key or OAuth application secret.
+    await writeFile(join(optIn, 'native.mjs'), `
+import assert from 'node:assert/strict';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {dirname} from 'node:path';
+import {enableNativeCredentials, resolveSessionCredentials} from '@sonisoft/now-sdk-ext-core';
+import {loadConfig} from '@sonisoft/sn-credstore';
+const path = process.env.SN_CRED_STORE_PATH;
+assert.equal(loadConfig().blobPath, path);
+await mkdir(dirname(path), {recursive: true, mode: 0o700});
+const creds = {type: 'oauth', instanceUrl: 'https://example.invalid', token_type: 'Bearer',
+    access_token: 'fixture-access', refresh_token: 'fixture-refresh', expires_at: Math.floor(Date.now()/1000)+3600};
+await writeFile(path, JSON.stringify({agent: {alias: 'agent', isDefault: true, creds}}), {mode: 0o600, flag: 'wx'});
+globalThis.fetch = async () => { throw new Error('Fresh grant should not need a network request'); };
+enableNativeCredentials();
+const resolved = await resolveSessionCredentials('agent');
+assert.ok(resolved.access_token === creds.access_token && resolved.refresh_token === creds.refresh_token);
+`);
+    const native = spawnSync(process.execPath, ['native.mjs'], {
+        cwd: optIn, encoding: 'utf8', timeout: 30_000,
+        env: {HOME: optIn, SN_CRED_STORE: 'file', SN_CRED_STORE_PATH: join(optIn, 'state', 'native.json')},
+    });
+    assert.equal(native.status, 0, native.stderr);
+
     const downstream = await fixture('cli');
     run('npm', ['install', '--ignore-scripts', `@sonisoft/now-sdk-ext-cli@${cliVersion}`, tarball], downstream);
     const installedCore = JSON.parse(await readFile(join(downstream, 'node_modules/@sonisoft/now-sdk-ext-core/package.json')));
@@ -94,7 +123,7 @@ assert.equal(typeof storeCredentials, 'function');
         SN_CRED_STORE_DISABLE: '1',
     });
 
-    process.stderr.write('SDK compatibility consumer PASS: bare import, opt-in backend, and nex CLI entrypoint.\n');
+    process.stderr.write(`SDK compatibility consumer PASS (${candidate ? 'local candidate' : 'declared floor'}): bare import, opt-in backend, native user grant and nex CLI entrypoint.\n`);
 }
 
 try {

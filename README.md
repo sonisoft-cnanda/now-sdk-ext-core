@@ -937,6 +937,11 @@ New `@servicenow/sdk` releases are rolled through sn-credstore, core, the CLI an
 server by a scheduled routine. Its runbook and scripts (`scripts/sdk-watch/`) are described in
 [docs/SDK_UPGRADE_ROUTINE.md](docs/SDK_UPGRADE_ROUTINE.md).
 
+Run `npm run test:consumer` to check the packed library against the published
+credential-store dependency floor. Before a coordinated release, test a locally
+built store with `SDK_COMPAT_CREDSTORE_TARBALL=/absolute/path/to/package.tgz npm run test:consumer`.
+Run the default check again after publishing the store and updating the floor.
+
 ## 📝 License
 
 MIT License - see LICENSE file for details
@@ -970,10 +975,69 @@ For issues, questions, or contributions:
 
 **Made with ❤️ for the ServiceNow Developer Community**
 
+## Native alias lookup for applications
+
+Native alias lookup requires `@sonisoft/sn-credstore` 1.7.0 or later.
+
+The CLI and MCP server include the credential store in their installation.
+They call `enableNativeCredentials()` at startup. Core remains usable without
+the optional store for SDK-only embedders. An application can make the same
+process-wide choice before its first connection.
+
+```ts
+import {enableNativeCredentials, resolveSessionCredentials, ServiceNowInstance} from '@sonisoft/now-sdk-ext-core';
+
+enableNativeCredentials();
+const alias = 'agent-dev';
+const credentialProvider = () => resolveSessionCredentials(alias);
+const instance = new ServiceNowInstance({alias, credentialProvider});
+```
+
+Native lookup reads the stored alias and renews OAuth directly under the
+vault lock. It fails if native support is missing or the credential cannot
+be read. The SDK's own storage is a separate choice. For the CLI and MCP,
+set `SN_CRED_STORE_DISABLE=1` before starting the process to select it.
+Library users retain SDK lookup until they explicitly enable native lookup.
+
+### Headless agents using a regular OAuth grant
+
+The example above works with a normal SDK-compatible user alias. Run
+`nex auth add <instance> --alias agent-dev --type oauth` once in a browser-capable
+environment, or import an existing SDK login with `nex auth import --from now-sdk`.
+Run the agent with access to the same writable credential store and its
+decryption mechanism. Keep the alias-bound provider so that long-running
+processes can renew the session. No browser or client secret is needed for
+routine refreshes. If ServiceNow rejects the refresh token, sign in again.
+Check for `NEX_AUTH_REAUTH_REQUIRED` to distinguish this from a temporary outage.
+
+### Optional OAuth client credentials
+
+For a separate machine identity, configure an OAuth application user with the
+required ServiceNow roles and enable the inbound client credentials grant.
+Set `SN_CRED_STORE_CLIENT_ALIAS`, `SN_CRED_STORE_INSTANCE_URL` (HTTPS origin)
+and `SN_CRED_STORE_CLIENT_ID`. Supply exactly one secret source, either
+`SN_CRED_STORE_CLIENT_SECRET_FILE` (absolute path to a protected file) or
+`SN_CRED_STORE_CLIENT_SECRET` injected by the process's secret manager.
+Select that alias explicitly. The client grant takes precedence over a
+stored alias of the same name. Use distinct names to avoid ambiguity.
+
+The machine token is kept in memory and used directly on same-origin
+`/api/` requests. No UI session, elevation or browser login is available
+to a machine identity.
+
+For automatic recovery from a rejected machine token, call
+`enableNativeCredentials()` at startup and set `credentialProvider` to
+`() => resolveSessionCredentials(alias)` as shown above. This gives core access
+to the native cache so it can evict the rejected grant on a 401. Providers that
+call `@sonisoft/sn-credstore`'s `resolveCredential()` directly or manage their own
+cache can return the same rejected token on retry.
+
+Only eligible reads can retry once. Writes are never replayed on a 401.
+
 ## Browser sessions and automatic renewal
 
-`createBrowserSession({alias})` resolves a stored SDK alias, refreshes OAuth through
-the SDK, and returns `{alias, instanceUrl, createdAt, oauthExpiresAt, storageState}`.
+`createBrowserSession({alias})` resolves a user alias, renews OAuth through
+the selected provider, and returns `{alias, instanceUrl, createdAt, oauthExpiresAt, storageState}`.
 `createdAt` is milliseconds; `oauthExpiresAt` is UNIX seconds and only a renewal hint.
 `storageState` is secret and directly compatible with Playwright:
 
@@ -1010,10 +1074,11 @@ When upgrading a shared store, stop all clients first, upgrade every client
 (including standalone `now-sdk-x`) to sn-credstore 1.2.0 or later, then restart.
 The new lock protocol cannot safely run alongside older clients.
 
-sn-credstore also refuses `@servicenow/sdk-cli` versions it has not reviewed, including
+The optional SDK shim refuses `@servicenow/sdk-cli` versions it has not reviewed, including
 the copy behind a globally installed `now-sdk`. ServiceNow SDK 4.14.x, which keeps
 credentials in `~/.now-sdk/credentials.enc` rather than the OS keyring, needs
-sn-credstore 1.6.0 or later. To move credentials into sn-credstore, import from the
+sn-credstore 1.6.0 or later. For ServiceNow SDK 4.15.0, use sn-credstore 1.7.0 or later.
+To move credentials into sn-credstore, import from the
 store that is current: `sn-credstore import --from now-sdk` when `credentials.enc`
 exists (a now-sdk 4.14+ has migrated the credentials there and stopped updating the
 keyring copy), otherwise `--from keyring`. `--from keyring` refuses a stale copy by

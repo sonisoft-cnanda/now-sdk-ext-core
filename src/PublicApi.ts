@@ -55,3 +55,6 @@ export { ChannelListener } from './sn/amb/ChannelListener.js';
  */
 export { initCredentialStore } from './credentials/ensureShim.js';
 export type { InitCredentialStoreResult } from './credentials/ensureShim.js';
+
+/** Enable direct alias lookup and renewal without installing the vendor SDK shim. */
+export { enableNativeCredentials } from './auth/NativeCredentials.js';
