@@ -17,7 +17,6 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
     private _credentials: SessionCredentials | undefined;
     private _origin: string | undefined;
     private _pending: Promise<void> | undefined;
-    private _bearer: object | undefined;
     private _pinned = false;
     private _logger = new Logger('NowSDKAuthenticationHandler');
 
@@ -36,9 +35,13 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
     }
 
     public rejectTransport(auth: unknown): void {
-        // A late 401 from an earlier request cannot evict a newer grant.
-        if (this._bearer && auth === this._bearer && isClientGrant(this._credentials)) {
-            invalidateGrant(this._credentials);
+        const credential = this._credentials;
+        // A new transport wrapper may still carry the same cached grant.
+        if (isClientGrant(credential) && auth && typeof auth === 'object' &&
+            'type' in auth && auth.type === 'oauth' &&
+            'instanceUrl' in auth && auth.instanceUrl === this._origin &&
+            'access_token' in auth && auth.access_token === credential.access_token) {
+            invalidateGrant(credential);
             this._isLoggedIn = false;
         }
     }
@@ -87,8 +90,8 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
                     throw new SessionAuthError('NEX_AUTH_INVALID', 'Client credentials require HTTPS and a bearer token and cannot elevate a user session.');
                 }
                 // Supply the transport only the fields it needs. Never mint or expose UI cookies.
-                this._bearer = { type: 'oauth', instanceUrl: origin, token_type: 'Bearer', access_token: credentials.access_token };
-                this._requestHandler.setSession(this._bearer, this._instance);
+                const bearer = { type: 'oauth', instanceUrl: origin, token_type: 'Bearer', access_token: credentials.access_token };
+                this._requestHandler.setSession(bearer, this._instance);
                 this._credentials = credentials;
                 this._origin = origin;
                 this._isLoggedIn = true;

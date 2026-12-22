@@ -11,14 +11,16 @@ const { resolveSessionCredentials } = await import('../../../src/auth/Credential
 const { ServiceNowInstance } = await import('../../../src/sn/ServiceNowInstance');
 const { ServiceNowRequest } = await import('../../../src/comm/http/ServiceNowRequest');
 const { SessionManager } = await import('../../../src/comm/http/SessionManager');
-const { verifiedUserSession } = await import('../../../src/auth/BrowserSession');
+const { createBrowserSession, verifiedUserSession } = await import('../../../src/auth/BrowserSession');
 const marker = Symbol.for('@sonisoft/now-sdk-ext-core.native-credentials');
+const clientGrant = Symbol.for('@sonisoft/sn-credstore.client-grant');
 
 const origin = 'https://example.invalid';
-const token = (sequence = 1) => ({
+const oauth = (sequence = 1, lifetime = 3600) => ({
     type: 'oauth' as const, instanceUrl: origin, refresh_token: '', access_token: 'synthetic-' + sequence,
-    token_type: 'Bearer', expires_at: Math.floor(Date.now() / 1000) + 3600,
+    token_type: 'Bearer', expires_at: Math.floor(Date.now() / 1000) + lifetime,
 });
+const token = (sequence = 1, lifetime = 3600) => ({...oauth(sequence, lifetime), [clientGrant]: true});
 const request = {path: '/api/now/table/incident', headers: null, query: null, body: null};
 const fixture = () => new ServiceNowInstance({alias: 'agent', credentialProvider: () => resolveSessionCredentials('agent')});
 const ok = () => Response.json({result: []});
@@ -28,7 +30,7 @@ beforeEach(() => {
     for (const key of ['SN_SDK_SESSION_TOKEN', 'SN_SDK_SESSION_BEARER_TOKEN', 'SN_SDK_NODE_ENV']) delete process.env[key];
     resolve.mockReset().mockResolvedValue(token());
     sdk.mockReset();
-    invalidate.mockClear();
+    invalidate.mockReset();
     jest.spyOn(globalThis, 'fetch').mockImplementation(async () => ok());
 });
 afterEach(() => {
@@ -39,7 +41,7 @@ afterEach(() => {
 
 describe('native credential routing', () => {
     it('leaves SDK embedders alone, then coalesces native lookups separately from SDK lookups', async () => {
-        sdk.mockResolvedValue({...token(), refresh_token: 'stored'});
+        sdk.mockResolvedValue({...oauth(), refresh_token: 'stored'});
         const pending = resolveSessionCredentials('agent');
         enableNativeCredentials();
         const lookups = Array.from({length: 20}, () => resolveSessionCredentials('agent'));
@@ -73,10 +75,20 @@ describe('native credential routing', () => {
         expect(resolve).not.toHaveBeenCalled();
         expect(sdk).not.toHaveBeenCalled();
     });
+
+    it('fails closed on an unmarked empty-refresh result from an older native store', async () => {
+        enableNativeCredentials();
+        resolve.mockResolvedValue(oauth());
+        await expect(new ServiceNowRequest(fixture()).get({...request})).rejects.toMatchObject({
+            code: 'NEX_AUTH_STORE_UNAVAILABLE',
+        });
+        expect(sdk).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+    });
 });
 
 describe('headless sessions with a stored user grant', () => {
-    const user = (sequence: number) => ({...token(sequence), refresh_token: 'stored-' + sequence});
+    const user = (sequence: number) => ({...oauth(sequence), refresh_token: 'stored-' + sequence});
     beforeEach(() => {
         enableNativeCredentials();
         for (const key of Object.keys(process.env)) {
@@ -135,10 +147,45 @@ describe('headless sessions with a stored user grant', () => {
     });
 });
 
+describe('user access tokens supplied by an embedder', () => {
+    it.each([false, true])('boots HTTP and browser cookie sessions with native mode = %s', async native => {
+        if (native) enableNativeCredentials();
+        const credential = oauth();
+        jest.mocked(fetch).mockImplementation(async input => {
+            if (new URL(String(input)).pathname === '/angular.do') {
+                return Response.json({userID: 'fixture', userName: 'tester'}, {
+                    headers: {'Set-Cookie': 'JSESSIONID=fixture; Path=/; HttpOnly; Secure'},
+                });
+            }
+            return ok();
+        });
+        const transport = new ServiceNowRequest(new ServiceNowInstance({
+            credential, credentialProvider: async () => ({...credential}),
+        }));
+        await transport.get({...request, path: '/sys_user.do'});
+        const [url, init] = jest.mocked(fetch).mock.calls.at(-1)!;
+        expect(String(url)).toBe(origin + '/sys_user.do');
+        const headers = new Headers(init?.headers);
+        expect(headers.has('authorization')).toBe(false);
+        expect(headers.get('cookie')).toContain('JSESSIONID=fixture');
+        expect(jest.mocked(fetch).mock.calls.some(([input, init]) =>
+            new URL(String(input)).pathname === '/api/now/table/sys_scope' &&
+            new Headers(init?.headers).get('authorization') === 'Bearer synthetic-1',
+        )).toBe(true);
+        await expect(createBrowserSession({alias: 'tester', credentials: credential})).resolves.toMatchObject({
+            storageState: {cookies: [{name: 'JSESSIONID', value: 'fixture'}]},
+        });
+        expect(resolve).not.toHaveBeenCalled();
+        expect(sdk).not.toHaveBeenCalled();
+    });
+});
+
 describe('client credentials via the REST transport', () => {
     beforeEach(() => enableNativeCredentials());
     it('uses one bearer request with no cookie exchange, including through SessionManager', async () => {
-        const transport = await SessionManager.getInstance().getAuthenticatedRequest(fixture());
+        const provider = async () => ({...await resolveSessionCredentials('agent')});
+        const instance = new ServiceNowInstance({alias: 'agent', credential: await provider(), credentialProvider: provider});
+        const transport = await SessionManager.getInstance().getAuthenticatedRequest(instance);
         await transport.get({...request});
         const calls = jest.mocked(fetch).mock.calls;
         expect(calls).toHaveLength(1);
@@ -162,6 +209,32 @@ describe('client credentials via the REST transport', () => {
         await expect(transport.post({...request})).rejects.toMatchObject({code:'NEX_SESSION_EXPIRED'});
         expect(jest.mocked(fetch).mock.calls).toHaveLength(3);
         expect(invalidate).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([false, true])('handles an in-flight read rejected after another read without evicting a newer token (already rotated = %s)', async alreadyRotated => {
+        // Core checks at 15 minutes, while the resolver retains its cached grant.
+        let current = token(1, 600);
+        resolve.mockImplementation(async () => ({...current}));
+        invalidate.mockImplementation((credential: unknown) => {
+            if ((credential as typeof current).access_token === current.access_token) current = token(2);
+        });
+        const dispatched = Promise.withResolvers<void>();
+        const rejection = Promise.withResolvers<Response>();
+        jest.mocked(fetch).mockImplementationOnce(() => {
+            dispatched.resolve();
+            return rejection.promise;
+        });
+        const transport = new ServiceNowRequest(fixture());
+        const firstRead = transport.get({...request});
+        await dispatched.promise;
+        if (alreadyRotated) current = token(2);
+        await transport.get({...request});
+        rejection.resolve(new Response(null, {status: 401}));
+        await firstRead;
+
+        expect(invalidate).toHaveBeenCalledTimes(alreadyRotated ? 0 : 1);
+        const bearerHeaders = jest.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'));
+        expect(bearerHeaders).toEqual(['Bearer synthetic-1', alreadyRotated ? 'Bearer synthetic-2' : 'Bearer synthetic-1', 'Bearer synthetic-2']);
     });
 
     it.each(['/angular.do', '//other.invalid/api/x', '/api/now/ui/impersonate/role'])('refuses %s before dispatch', async path => {
