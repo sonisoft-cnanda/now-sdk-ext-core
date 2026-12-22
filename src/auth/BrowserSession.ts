@@ -1,6 +1,7 @@
 import { getUserSession } from '@servicenow/sdk-cli-core/dist/auth/index.js';
 import type { UserSession } from '@servicenow/sdk-cli-core/dist/auth/index.js';
 import { resolveSessionCredentials, sessionCredentials, SessionCredentials } from './CredentialProvider';
+import { isClientGrant } from './NativeCredentials';
 import { SessionAuthError } from './SessionAuthError';
 import { Cookie } from 'tough-cookie';
 
@@ -27,6 +28,9 @@ export interface BrowserSession {
 
 /** Establish SDK cookies and prove they authenticate without the OAuth bearer token. */
 export async function verifiedUserSession(credentials: SessionCredentials): Promise<UserSession> {
+    if (isClientGrant(credentials)) {
+        throw new SessionAuthError('NEX_AUTH_INVALID', 'Browser sessions require a user alias. Client credentials are REST-only.');
+    }
     const origin = new URL(credentials.instanceUrl);
     if (origin.protocol !== 'https:' || origin.username || origin.password) {
         throw new SessionAuthError('NEX_AUTH_INVALID', 'Browser sessions require an HTTPS instance URL without embedded credentials.');

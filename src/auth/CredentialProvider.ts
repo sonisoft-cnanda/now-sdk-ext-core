@@ -1,5 +1,6 @@
 import { getCredentials } from '@servicenow/sdk-cli/dist/auth/index.js';
 import type { Creds } from '@servicenow/sdk-cli-core/dist/auth/index.js';
+import { lookupNative, nativeEnabled } from './NativeCredentials';
 import { SessionAuthError } from './SessionAuthError';
 
 /** SDK-compatible credentials; refresh tokens remain private to the caller. */
@@ -268,7 +269,7 @@ export function sessionCredentials(value: unknown): SessionCredentials {
     throw new SessionAuthError('NEX_AUTH_INVALID', 'Expected stored SDK credentials. Check the selected alias and credential backend.');
 }
 
-/** Resolve an explicit alias through the SDK's existing refresh and persistence path. */
+/** Resolve an explicit alias. CLI/MCP activate native mode before the first lookup. */
 export async function resolveSessionCredentials(alias: string): Promise<SessionCredentials> {
     if (!alias.trim()) throw new SessionAuthError('NEX_AUTH_INVALID', 'An explicit credential alias is required.');
     // SDK environment credentials override aliases; an alias-bound operation must not use them.
@@ -276,23 +277,42 @@ export async function resolveSessionCredentials(alias: string): Promise<SessionC
         process.env.SN_SDK_NODE_ENV === 'SN_SDK_CI_INSTALL') {
         throw new SessionAuthError('NEX_AUTH_INVALID', 'Unset SDK session/CI credential overrides before resolving a stored alias.');
     }
-    const existing = lookups.get(alias);
+    const native = nativeEnabled();
+    const key = (native ? 'native:' : 'sdk:') + alias;
+    const existing = lookups.get(key);
     if (existing !== undefined) return existing;
     const lookup = (async (): Promise<SessionCredentials> => {
         try {
-            const credentials = sessionCredentials(await getCredentials(alias));
+            const credentials = sessionCredentials(native ? await lookupNative(alias) : await getCredentials(alias));
             if (credentials.type === 'oauth' && credentials.expires_at <= Date.now() / 1000) {
-                throw new SessionAuthError('NEX_AUTH_TEMPORARY', 'The SDK returned an expired access token. Retry after checking instance connectivity.');
+                throw new SessionAuthError('NEX_AUTH_TEMPORARY', 'The credential provider returned an expired access token. Retry after checking instance connectivity.');
             }
             return credentials;
         } catch (error: unknown) {
             if (error instanceof SessionAuthError) {
                 throw new SessionAuthError(error.code, `Alias ${JSON.stringify(alias)}: ${error.remediation}`);
             }
+            if (native) {
+                // Never include a token endpoint's body, cause or exception in CLI/MCP output.
+                switch ((error as { code?: unknown })?.code) {
+                case 'AUTH_ALIAS_NOT_FOUND':
+                    throw new SessionAuthError('NEX_AUTH_ALIAS_NOT_FOUND',
+                        'No native credential found for this alias. Check nex auth list or nex-mcp-auth list.');
+                case 'AUTH_INVALID_GRANT':
+                    throw new SessionAuthError('NEX_AUTH_REAUTH_REQUIRED',
+                        'OAuth renewal was rejected. Sign in again using nex auth add or nex-mcp-auth add.');
+                case 'AUTH_CONFIG_INVALID':
+                    throw new SessionAuthError('NEX_AUTH_INVALID',
+                        'Check the machine alias, HTTPS instance origin, client ID and client secret source.');
+                case 'AUTH_TOKEN_REQUEST_FAILED':
+                    throw new SessionAuthError('NEX_AUTH_TEMPORARY',
+                        'The OAuth token request failed. Check the instance and OAuth application configuration.');
+                }
+            }
             throw classifyLookupFailure(alias, error);
         }
     })();
-    lookups.set(alias, lookup);
+    lookups.set(key, lookup);
     try { return await lookup; }
-    finally { if (lookups.get(alias) === lookup) lookups.delete(alias); }
+    finally { if (lookups.get(key) === lookup) lookups.delete(key); }
 }

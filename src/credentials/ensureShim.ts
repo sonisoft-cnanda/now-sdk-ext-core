@@ -6,9 +6,8 @@
  * the ServiceNow SDK's credential storage as a consequence. A consumer that
  * wants the shim asks for it by calling this.
  *
- * Applications that own their entry point (nex, the MCP server) import
- * '@sonisoft/sn-credstore/register' there instead — earlier, and unconditional.
- * This exists for embedders that do not control process startup.
+ * This adapter is for applications using the SDK's own credential API.
+ * nex and the MCP server use enableNativeCredentials() for alias resolution.
  */
 
 /**

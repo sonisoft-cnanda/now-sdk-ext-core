@@ -113,7 +113,8 @@ export class ServiceNowRequest{
     private async ensureLoggedIn(){
     
 
-        await this.auth.doLogin();
+        if (this.auth.ensureTransport) await this.auth.ensureTransport();
+        else await this.auth.doLogin();
        
                
     }

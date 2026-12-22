@@ -31,6 +31,11 @@ export class SessionManager {
         SessionManager._instance = null;
     }
 
+    private async authenticate(request: ServiceNowRequest): Promise<void> {
+        if (request.auth?.ensureTransport) await request.auth.ensureTransport();
+        else await request.getUserSession();
+    }
+
     /**
      * Get or create a ServiceNowRequest for this instance.
      * Keyed by alias (falls back to host) and elevated roles.
@@ -92,7 +97,7 @@ export class SessionManager {
         const request = this.getRequest(instance);
 
         if (request.isLoggedIn()) {
-            await request.getUserSession();
+            await this.authenticate(request);
             return request;
         }
 
@@ -105,7 +110,7 @@ export class SessionManager {
         const authPromise: Promise<ServiceNowRequest> = (async () => {
             try {
                 this._logger.debug(`Authenticating session for alias: ${key}`);
-                await request.getUserSession();
+                await this.authenticate(request);
                 return request;
             } finally {
                 // Only clear our own entry. An instance swap on this alias evicts the
