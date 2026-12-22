@@ -195,6 +195,12 @@ function exportedNames(): string[] {
         expect(names).toContain('FlowActionResult');
     });
 
+    it('exports the planned-change masking helper beside FlowChange', () => {
+        const names = exportedNames();
+        expect(names).toContain('FlowChange');
+        expect(names).toContain('maskSensitiveChanges');
+    });
+
     it('exports the GraphQL transport and keeps its document classifier internal (NSE-113)', () => {
         const names = exportedNames();
         for (const name of ['GraphQLRequest', 'GraphQLRequestError', 'GraphQLError', 'GraphQLResponse', 'GraphQLQueryOptions',

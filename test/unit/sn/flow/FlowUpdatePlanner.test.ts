@@ -8,11 +8,12 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import {
     FlowManifestUpdater,
+    maskSensitiveChanges,
     planFlowUpdate,
     reduceFlowManifest,
     validateFlowUpdateManifest
 } from '../../../../src/sn/flow/FlowUpdatePlanner';
-import type { FlowUpdatePlanReader } from '../../../../src/sn/flow/FlowUpdatePlanner';
+import type { FlowChange, FlowUpdatePlanReader } from '../../../../src/sn/flow/FlowUpdatePlanner';
 import { exportDefinitionToManifest } from '../../../../src/sn/flow/FlowManifestExporter';
 import { FlowUpdateError, FlowUpdater } from '../../../../src/sn/flow/FlowUpdater';
 import type { FlowUpdateTarget } from '../../../../src/sn/flow/FlowUpdater';
@@ -326,6 +327,89 @@ describe('planFlowUpdate (pure)', () => {
 
     it('a manifest scope other than the flow\'s is refused', async () => {
         await refusal(() => planFlowUpdate(definitionA(), { scope: 'a'.repeat(32), actions: [{ order: 1, inputs: { log_level: 'warn' } }] }));
+    });
+});
+
+describe('FlowChange.sensitive', () => {
+    const PASSWORD2 = { type: 'password2', type_label: 'Password (2 Way Encrypted)' };
+    const savedInput = (definition: Definition, step: number, name: string): Definition =>
+        (((definition['actionInstances'] as Definition[])[step]['inputs'] as Definition[]).find(input => input['name'] === name))!;
+
+    it('a password2 action input with a neutral name is sensitive; before is the saved value', async () => {
+        const definition = definitionA();
+        const field = savedInput(definition, 0, 'log_message');
+        field['parameter'] = { ...(field['parameter'] as object), ...PASSWORD2 };
+        field['value'] = 'saved-value-1';
+        const plan = await planFlowUpdate(definition, { actions: [{ order: 1, inputs: { log_message: 'new-value-2' } }] });
+        expect(plan.changes).toEqual([{ component: 'action', order: 1, type: 'Log', input: 'log_message', before: 'saved-value-1', after: 'new-value-2', sensitive: true }]);
+    });
+
+    it('an ordinary input is not sensitive', async () => {
+        const plan = await planFlowUpdate(definitionA(), { actions: [{ order: 1, inputs: { log_level: 'warn' } }] });
+        expect(plan.changes).toHaveLength(1);
+        expect(plan.changes[0].sensitive).toBeUndefined();
+    });
+
+    it('an input whose saved type cannot be determined is sensitive', async () => {
+        const definition = definitionA();
+        delete savedInput(definition, 0, 'log_message')['parameter'];
+        const plan = await planFlowUpdate(definition, { actions: [{ order: 1, inputs: { log_message: 'x' } }] });
+        expect(plan.changes[0]).toMatchObject({ input: 'log_message', sensitive: true });
+    });
+
+    it('a password2 subflow input retyped to string without a default is sensitive (the saved default is kept)', async () => {
+        const definition = definitionB();
+        (definition['inputs'] as Definition[]).push({ id: 'cc'.repeat(16), label: 'Endpoint value', name: 'endpoint_value', ...PASSWORD2, order: 102, mandatory: false, readonly: false, reference: '', defaultValue: 'saved-value-3' });
+        const plan = await planFlowUpdate(definition, { inputs: [{ name: 'endpoint_value', type: 'string', type_label: 'String' } as never] });
+        expect(plan.changes).toEqual([{ component: 'input', input: 'endpoint_value', before: 'saved-value-3', after: 'saved-value-3', sensitive: true }]);
+    });
+
+    it('a string input with a credential-like name is sensitive', async () => {
+        const definition = definitionB();
+        (definition['inputs'] as Definition[]).push({ id: 'dd'.repeat(16), label: 'Service token', name: 'service_token', type: 'string', type_label: 'String', order: 102, mandatory: false, readonly: false, reference: '', defaultValue: 'a' });
+        const plan = await planFlowUpdate(definition, { inputs: [{ name: 'service_token', defaultValue: 'b' }] });
+        expect(plan.changes).toEqual([{ component: 'input', input: 'service_token', before: 'a', after: 'b', sensitive: true }]);
+        const ordinary = await planFlowUpdate(definitionB(), { inputs: [{ name: 'table_name', defaultValue: 'incident' }] });
+        expect(ordinary.changes[0].sensitive).toBeUndefined();
+    });
+
+    it('a trigger input of a password type is sensitive', async () => {
+        const definition = definitionA();
+        const input = ((definition['triggerInstances'] as Definition[])[0]['inputs'] as Definition[]).find(entry => entry['name'] === 'run_when_setting')!;
+        input['parameter'] = { ...(input['parameter'] as object), type: 'password' };
+        const plan = await planFlowUpdate(definition, { trigger: { inputs: { run_when_setting: 'value-4' } } });
+        expect(plan.changes).toEqual([expect.objectContaining({ component: 'trigger', input: 'run_when_setting', after: 'value-4', sensitive: true })]);
+    });
+
+    it('an inserted action input is sensitive by the new field\'s type from the action definition', async () => {
+        const reader = stubReader();
+        reader.readActionDefinition = async () => ({
+            success: true, name: 'Log', outputs: [], metadata: {},
+            schema: [
+                { id: 'i1', name: 'log_level', type: 'choice', default: 'info' },
+                { id: 'i2', name: 'log_message', type: 'password2', type_label: 'Password (2 Way Encrypted)' }
+            ]
+        } as never);
+        const plan = await planFlowUpdate(definitionA(), { actions: [{ order: 3, type: 'Log', inputs: { log_level: 'warn', log_message: 'value-5' } }] }, { reader, newId: ids() });
+        const byInput = Object.fromEntries(plan.changes.map(change => [change.input, change]));
+        expect(byInput['log_message']).toMatchObject({ before: null, after: 'value-5', sensitive: true });
+        expect(byInput['log_level'].sensitive).toBeUndefined();
+    });
+
+    it('maskSensitiveChanges masks only sensitive entries and does not mutate its input', () => {
+        const changes: FlowChange[] = [
+            { component: 'action', order: 1, type: 'Log', input: 'log_message', before: 'saved-value-1', after: 'new-value-2', sensitive: true },
+            { component: 'action', order: 1, type: 'Log', input: 'log_level', before: 'info', after: 'warn' }
+        ];
+        const snapshot = structuredClone(changes);
+        const masked = maskSensitiveChanges(changes);
+        expect(masked).toEqual([
+            { ...changes[0], before: '[redacted]', after: '[redacted]' },
+            changes[1]
+        ]);
+        expect(masked[1]).not.toBe(changes[1]);
+        expect(changes).toEqual(snapshot);
+        expect(maskSensitiveChanges(changes, '***')[0]).toMatchObject({ before: '***', after: '***' });
     });
 });
 
