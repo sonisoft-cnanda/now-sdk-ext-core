@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { ServiceNowInstance } from "../ServiceNowInstance";
 import { Logger } from "../../util/Logger";
+import { REDACTED, isSecretKey } from "../../util/redact";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { IHttpResponse } from "../../comm/http/IHttpResponse";
 import { isPolicyRefusal } from "../../policy/PolicyRefusal";
@@ -167,8 +168,60 @@ export interface FlowChange {
     type?: string;
     /** The input or field changed; `insert` / `delete` for a whole step. */
     input: string;
+    /** The saved value. */
     before: unknown;
     after: unknown;
+    /**
+     * True when `before` or `after` may hold a credential: the saved field (step input, trigger input,
+     * subflow input or output, flow variable) or the new field is of a password type (`password`,
+     * `password2`, "Password (2 Way Encrypted)", ...), its name is credential-like (`isSecretKey`), or the
+     * saved field's type cannot be determined. Absent on step-structure changes (`insert` / `delete` /
+     * `order` / `parent` carrying ids or orders, stages) and on value changes known to be ordinary.
+     *
+     * Callers must not print `before` / `after` of a sensitive change; {@link maskSensitiveChanges}
+     * replaces them.
+     */
+    sensitive?: boolean;
+}
+
+/**
+ * Copies of `changes` with `before` and `after` replaced by `mask` on every sensitive change
+ * ({@link FlowChange.sensitive}). Pure: the input array and its entries are not modified.
+ *
+ * @param changes Planned changes (`FlowUpdatePlan.changes`, a preview's or a result's `changes`)
+ * @param mask The replacement value; default `[redacted]`
+ */
+export function maskSensitiveChanges(changes: FlowChange[], mask = REDACTED): FlowChange[] {
+    return (changes ?? []).map(change => (change?.sensitive === true ? { ...change, before: mask, after: mask } : { ...change }));
+}
+
+/** Matches every password field type and label: `password`, `password2`, "Password (2 Way Encrypted)". */
+const PASSWORD_TYPE = /password/i;
+
+/** The type names and labels a saved or new field carries, at its top level and in `parameter`. */
+function fieldTypeNames(field: unknown): string[] {
+    if (!isRecord(field)) return [];
+    const keys = ["type", "internalType", "internal_type", "type_label", "typeLabel", "uiDisplayType", "uiDisplayTypeLabel"];
+    const layers = [field, isRecord(field["parameter"]) ? field["parameter"] : {}];
+    return layers.flatMap(layer => keys.map(key => text(layer[key]).trim())).filter(Boolean);
+}
+
+/**
+ * Whether a value change of `name` may carry a credential. `fields` are the saved field (first) and the
+ * new field when there is one; `undefined` stands for a field that is not known. A field of a password
+ * type, or a credential-like name, is sensitive; so is a field without any type (conservative).
+ */
+function valueSensitive(name: string, ...fields: unknown[]): boolean {
+    if (isSecretKey(name)) return true;
+    return fields.some(field => {
+        const types = fieldTypeNames(field);
+        return types.length === 0 || types.some(type => PASSWORD_TYPE.test(type));
+    });
+}
+
+/** `change`, with `sensitive: true` when `sensitive` (absent otherwise). */
+function valueChange(change: FlowChange, sensitive: boolean): FlowChange {
+    return sensitive ? { ...change, sensitive: true } : change;
 }
 
 /** A saved step a whole-flow manifest did not mention: it is kept, never deleted. */
@@ -1329,7 +1382,7 @@ class UpdatePlanBuilder {
                 displayValue: envelope(change.displayValue)
             };
             if (isRecord(input["parameter"])) entry.parameter = flowDesignParameter(input["parameter"]);
-            this._changes.push({ component: "trigger", input: name, before: inputRawValue(input), after: change.value });
+            this._changes.push(valueChange({ component: "trigger", input: name, before: inputRawValue(input), after: change.value }, valueSensitive(name, input)));
             return entry;
         });
         const update: FlowTriggerUpdate = { id, inputs: updateInputs };
@@ -1588,7 +1641,7 @@ class UpdatePlanBuilder {
             }
             const after = this._rewriteText(normalized);
             (update.inputs ??= []).push({ name: input, value: envelope(after) });
-            this._changes.push({ component: "action", order: edit.order, type: name, input, before: inputRawValue(field), after });
+            this._changes.push(valueChange({ component: "action", order: edit.order, type: name, input, before: inputRawValue(field), after }, valueSensitive(input, field)));
         }
         if (entry["parentOrder"] !== undefined) {
             const parent = this._parentOf(saved.ui);
@@ -1677,7 +1730,8 @@ class UpdatePlanBuilder {
         }
         for (const input of Object.keys(inputs)) {
             const field = fields.find(candidate => candidate["name"] === input);
-            this._changes.push({ component: "subflow", order: edit.order, type: name, input, before: inputRawValue(field), after: updateInputs.find(candidate => candidate.name === input)?.value.value });
+            this._changes.push(valueChange({ component: "subflow", order: edit.order, type: name, input, before: inputRawValue(field), after: updateInputs.find(candidate => candidate.name === input)?.value.value },
+                valueSensitive(input, field)));
         }
         this._subflowUpdates.push(update);
         this._subflowSupplied[saved.ui] = Object.keys(inputs);
@@ -1694,7 +1748,8 @@ class UpdatePlanBuilder {
             });
             for (const input of update.inputs ?? []) {
                 const field = records(saved.step["inputs"]).find(candidate => candidate["name"] === input.name);
-                this._changes.push({ component: "flowLogic", order: edit.order, type: edit.type, input: input.name, before: inputRawValue(field), after: input.value.value });
+                this._changes.push(valueChange({ component: "flowLogic", order: edit.order, type: edit.type, input: input.name, before: inputRawValue(field), after: input.value.value },
+                    valueSensitive(input.name, field)));
             }
             if (update.parent !== undefined) {
                 this._changes.push({ component: "flowLogic", order: edit.order, type: edit.type, input: "parent", before: text(saved.step["parent"] ?? saved.step["parentUiId"]), after: update.parent });
@@ -1736,7 +1791,8 @@ class UpdatePlanBuilder {
                 this._changes.push({ component: "action", order: action.order, type: action.name, input: "insert", before: null, after: { parent: insert.parent } });
             }
             for (const input of Object.keys(supplied)) {
-                this._changes.push({ component: "action", order: action.order, type: action.name, input, before: null, after: byName.get(input) });
+                const field = insert.inputs.find(candidate => candidate.name === input);
+                this._changes.push(valueChange({ component: "action", order: action.order, type: action.name, input, before: null, after: byName.get(input) }, valueSensitive(input, field)));
             }
         }
     }
@@ -1762,7 +1818,8 @@ class UpdatePlanBuilder {
                 this._changes.push({ component: "subflow", order: step.order, type: step.resolved.name, input: "insert", before: null, after: { parent: planned.insert.parent } });
             }
             for (const input of planned.suppliedInputs) {
-                this._changes.push({ component: "subflow", order: step.order, type: step.resolved.name, input, before: null, after: byName.get(input) });
+                const field = planned.insert.inputs.find(candidate => text(candidate["name"]) === input);
+                this._changes.push(valueChange({ component: "subflow", order: step.order, type: step.resolved.name, input, before: null, after: byName.get(input) }, valueSensitive(input, field)));
             }
         }
     }
@@ -1865,7 +1922,8 @@ class UpdatePlanBuilder {
         const existingCount = records(this._definition["flowVariables"]).length;
         for (const insert of buildFlowVariableInserts(specs, { existingCount, newId: this._newId })) {
             this._variableInserts.push(insert);
-            this._changes.push({ component: "flowVariable", input: insert.name, before: null, after: { label: insert.label, type: insert.type, order: insert.order } });
+            this._changes.push(valueChange({ component: "flowVariable", input: insert.name, before: null, after: { label: insert.label, type: insert.type, order: insert.order } },
+                valueSensitive(insert.name, insert)));
         }
     }
 
@@ -1937,14 +1995,16 @@ class UpdatePlanBuilder {
                 }
                 const updated = this._ioUpdate(kind, wanted, existing, saved.indexOf(existing));
                 (kind === "inputs" ? this._inputUpdates : this._outputUpdates).push(updated);
-                this._changes.push({ component, input: wanted.name, before: existing["defaultValue"] ?? existing["default_value"] ?? null, after: updated["defaultValue"] });
+                // A retype keeps the saved default (`_ioUpdate`), so the saved type decides as much as the new one.
+                this._changes.push(valueChange({ component, input: wanted.name, before: existing["defaultValue"] ?? existing["default_value"] ?? null, after: updated["defaultValue"] },
+                    valueSensitive(wanted.name, existing, updated)));
             }
             if (fresh.length) {
                 const inserts = kind === "inputs" ? buildSubflowInputInserts(fresh, this._newId) : buildSubflowOutputInserts(fresh, this._newId);
                 for (const insert of inserts) {
                     if (kind === "inputs") this._inputInserts.push(insert as FlowSubflowInputInsert);
                     else this._outputInserts.push(insert as FlowSubflowOutputInsert);
-                    this._changes.push({ component, input: insert.name, before: null, after: insert.defaultValue || insert.type });
+                    this._changes.push(valueChange({ component, input: insert.name, before: null, after: insert.defaultValue || insert.type }, valueSensitive(insert.name, insert)));
                 }
             }
             for (const target of (kind === "inputs" ? this._manifest.deleteInputs : this._manifest.deleteOutputs) ?? []) {

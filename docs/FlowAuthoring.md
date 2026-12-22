@@ -268,6 +268,14 @@ console.log(result.version?.type, result.capture?.status, result.lock);   // 'Au
 `FlowUpdatePlanner.plan` and the pure `planFlowUpdate` / `reduceFlowManifest` return the same plan
 without applying it.
 
+Each planned change carries `before` (the saved value) and `after`. When either may hold a
+credential, the planner sets `sensitive: true` on the change: the saved or the new field is of a
+password type (`password`, `password2`, "Password (2 Way Encrypted)"), its name looks like a
+credential (the same rule the logger redacts by), or the saved field's type cannot be determined.
+Never print `before` / `after` of a sensitive change. `maskSensitiveChanges(changes, mask?)` returns
+copies with both replaced by `[redacted]` (or `mask`) on the sensitive entries; it does not modify
+its input.
+
 ### FlowUpdater
 
 `FlowUpdater.apply` is the engine underneath. It takes a target, the definition you read, and a
