@@ -39,8 +39,9 @@ export function isFlowTransactionScope(value: unknown): value is string {
 
 /**
  * Why `value` cannot be used in an exact-match encoded query, or `undefined` when it can.
- * Refuses blank values, `*`, the encoded-query metacharacters and control characters, so
- * that `name=<value>` can never match more than the named record
+ * Refuses blank values, `*`, the encoded-query metacharacters, control characters and a
+ * `javascript:` expression anywhere in the value (the instance evaluates `field=javascript:...`
+ * as a script, even in a read), so that `name=<value>` can never match more than the named record
  *.
  */
 export function exactMatchQueryProblem(value: unknown): string | undefined {
@@ -55,6 +56,9 @@ export function exactMatchQueryProblem(value: unknown): string | undefined {
     }
     if (CONTROL_CHARACTERS.test(value)) {
         return "it contains a control character";
+    }
+    if (/javascript\s*:/i.test(value)) {
+        return "it contains a javascript: expression";
     }
     return undefined;
 }

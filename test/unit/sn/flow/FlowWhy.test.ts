@@ -371,6 +371,11 @@ describe('FlowWhy', () => {
         await expect(why.explain({ flow: FLOW_ID, recordTable: 'incident', record: 'INC1^ORnumber=INC2' })).rejects.toMatchObject({ code: 'invalid_input' });
         await expect(why.explain({ flow: FLOW_ID, recordTable: 'incident', record: 'INC1\nx' })).rejects.toMatchObject({ code: 'invalid_input' });
         await expect(why.explain({ flow: '', recordTable: 'incident', record: 'INC1' })).rejects.toMatchObject({ code: 'invalid_input' });
+        // number=javascript:... would be evaluated as a script by the instance, even in a read.
+        for (const record of ['javascript:gs.getUserID()', ' JavaScript:gs.log(1)', 'INC1javascript:x']) {
+            await expect(why.explain({ flow: FLOW_ID, recordTable: 'incident', record })).rejects.toMatchObject({ code: 'invalid_input' });
+        }
+        await expect(why.explain({ flow: 'javascript:gs.getUserID()', recordTable: 'incident', record: 'INC1' })).rejects.toMatchObject({ code: 'invalid_input' });
         await expect(why.explain({ flow: FLOW_ID, recordTable: 'incident', record: 'INC1', contextLimit: 0 })).rejects.toMatchObject({ code: 'invalid_input' });
         expect(handler.get).not.toHaveBeenCalled();
     });

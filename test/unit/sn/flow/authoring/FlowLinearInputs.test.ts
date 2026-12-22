@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 
+import { exactMatchQueryProblem } from '../../../../../src/sn/flow/authoring/FlowAuthoringModels';
 import { findPills, replacePills } from '../../../../../src/sn/flow/authoring/FlowDataPills';
 import { stageValueFromLabel } from '../../../../../src/sn/flow/authoring/FlowStages';
 import { parseSimpleCondition } from '../../../../../src/sn/flow/authoring/FlowTriggers';
@@ -38,5 +39,11 @@ describe('flow authoring parsers stay linear on crafted input', () => {
     it('a stage label made of underscores becomes an empty value quickly', () => {
         expect(quick(() => expect(stageValueFromLabel('_'.repeat(100_000) + 'x')).toBe('x'))).toBeLessThan(1000);
         expect(stageValueFromLabel('  Triage & Review!  ')).toBe('triage_review');
+    });
+
+    it('an exact-match value may not carry a javascript: expression', () => {
+        for (const value of ['javascript:gs.getUserID()', 'My javascript:x', 'JAVASCRIPT :x']) expect(exactMatchQueryProblem(value)).toBe('it contains a javascript: expression');
+        expect(exactMatchQueryProblem('Approve the request (JavaScript notes)')).toBeUndefined();
+        expect(exactMatchQueryProblem('Log')).toBeUndefined();
     });
 });

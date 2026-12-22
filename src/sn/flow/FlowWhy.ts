@@ -5,7 +5,7 @@ import { READ_ONLY } from "../../policy/PolicyTypes";
 import { isPolicyRefusal } from "../../policy/PolicyRefusal";
 import { FlowCheck, FlowHealth, StoredFlowTrigger } from "./FlowHealth";
 import { FlowAuthoringManager } from "./FlowAuthoringManager";
-import { FlowNameMatch } from "./authoring/FlowAuthoringModels";
+import { exactMatchQueryProblem, FlowNameMatch } from "./authoring/FlowAuthoringModels";
 
 const FLOW_TABLE = "sys_hub_flow";
 const FLOW_FIELDS = "sys_id,name,type,active,status,master_snapshot,version";
@@ -344,6 +344,12 @@ export class FlowWhy {
         // eslint-disable-next-line no-control-regex
         if (!recordIdentifier || /[\^\u0000-\u001f\u007f]/.test(recordIdentifier)) {
             throw new FlowWhyError("invalid_input", "the record identifier must be a number, name or sys_id without ^ or line breaks; nothing was sent");
+        }
+        // The identifier is matched with `number=<id>` or `name=<id>`; the instance would evaluate a
+        // `javascript:` value as a script, so it is refused even though this class only reads.
+        const recordProblem = exactMatchQueryProblem(recordIdentifier);
+        if (recordProblem) {
+            throw new FlowWhyError("invalid_input", `the record identifier cannot be used: ${recordProblem}; nothing was sent`);
         }
         const contextLimit = options.contextLimit ?? DEFAULT_CONTEXT_LIMIT;
         if (!Number.isSafeInteger(contextLimit) || contextLimit < 1 || contextLimit > MAX_CONTEXT_LIMIT) {
