@@ -976,6 +976,8 @@ For issues, questions, or contributions:
 
 ## Native alias lookup for applications
 
+Native alias lookup requires `@sonisoft/sn-credstore` 1.7.0 or later.
+
 The CLI and MCP server include the credential store in their installation.
 They call `enableNativeCredentials()` at startup. Core remains usable without
 the optional store for SDK-only embedders. An application can make the same
@@ -1074,7 +1076,8 @@ The new lock protocol cannot safely run alongside older clients.
 The optional SDK shim refuses `@servicenow/sdk-cli` versions it has not reviewed, including
 the copy behind a globally installed `now-sdk`. ServiceNow SDK 4.14.x, which keeps
 credentials in `~/.now-sdk/credentials.enc` rather than the OS keyring, needs
-sn-credstore 1.6.0 or later. To move credentials into sn-credstore, import from the
+sn-credstore 1.6.0 or later. For ServiceNow SDK 4.15.0, use sn-credstore 1.7.0 or later.
+To move credentials into sn-credstore, import from the
 store that is current: `sn-credstore import --from now-sdk` when `credentials.enc`
 exists (a now-sdk 4.14+ has migrated the credentials there and stopped updating the
 keyring copy), otherwise `--from keyring`. `--from keyring` refuses a stale copy by
