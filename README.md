@@ -1020,7 +1020,15 @@ stored alias of the same name. Use distinct names to avoid ambiguity.
 
 The machine token is kept in memory and used directly on same-origin
 `/api/` requests. No UI session, elevation or browser login is available
-to a machine identity. A rejected token invalidates the cached grant.
+to a machine identity.
+
+For automatic recovery from a rejected machine token, call
+`enableNativeCredentials()` at startup and set `credentialProvider` to
+`() => resolveSessionCredentials(alias)` as shown above. This gives core access
+to the native cache so it can evict the rejected grant on a 401. Providers that
+call `@sonisoft/sn-credstore`'s `resolveCredential()` directly or manage their own
+cache can return the same rejected token on retry.
+
 Only eligible reads can retry once. Writes are never replayed on a 401.
 
 ## Browser sessions and automatic renewal
