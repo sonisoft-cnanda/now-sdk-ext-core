@@ -493,6 +493,40 @@ class FlowDebugger {
 }
 ```
 
+### Flow authoring
+
+Create, edit, export, publish, test, copy and delete Flow Designer flows and subflows through Flow Designer's own save-as-you-go endpoints, with every write read back, versioned and checked for update-set capture; author custom actions; explain why a flow ran. See [Flow Authoring Guide](./FlowAuthoring.md).
+
+```typescript
+class FlowAuthoringManager {
+    constructor(instance: ServiceNowInstance)
+    createFlowFromManifest(manifest: FlowManifest, options?: CreateFlowFromManifestOptions): Promise<CreateFlowFromManifestResult>
+    planFlowFromManifest(manifest: FlowManifest): Promise<FlowCreationPlan>
+    createFlowDraft(options: CreateFlowDraftOptions): Promise<CreateFlowDraftResult>
+    applyFlowPatch(patch: FlowPatch, lease: FlowEditLease, options?: ApplyFlowPatchOptions): Promise<FlowPatchResult>
+    readFlowDefinition(flowSysId: string, scope: string): Promise<FlowDefinitionReadResult>
+    deleteDraft(flowSysId: string, options?: DeleteFlowDraftOptions): Promise<DeleteFlowDraftResult>
+}
+class FlowManifestUpdater { updateFlowFromManifest(identifier: string, manifest: unknown, options?: FlowManifestUpdateOptions): Promise<FlowManifestUpdateResult> }
+class FlowUpdater { resolveTarget(identifier: string): Promise<FlowUpdateTarget>; readDefinition(target): Promise<Record<string, unknown>>; apply(target, before, changes: FlowChangeSet | FlowPatch, options?: FlowUpdateOptions): Promise<FlowUpdateResult> }
+class FlowManifestExporter { export(flowSysId: string, options?: FlowExportOptions): Promise<FlowExportResult> }
+class FlowPublisher { publish(options: PublishFlowOptions): Promise<PublishFlowResult>; activateArtifacts(options: ActivateArtifactsOptions): Promise<ActivateArtifactsResult> }
+class FlowHealth { getStatus(flowSysId: string): Promise<FlowStatusResult>; getStoredTrigger(flowSysId: string): Promise<StoredFlowTrigger | null>; checkPublishReadiness(): Promise<FlowPublishReadiness> }
+class FlowRecordTester { testFlowWithRecord(options: TestFlowWithRecordOptions): Promise<FlowTestOutcome>; testSubflow(options: TestSubflowOptions): Promise<FlowTestOutcome> }
+class ActionDesigner { getStepTypes(scope); getDefinition(actionSysId, scope?); createAction(scope, definition, options?); updateAction(actionSysId, definition, options?); testAction(options); deleteAction(actionSysId, options?) }
+class FlowWhy { explain(options: FlowWhyOptions): Promise<FlowWhyResult> }
+class FlowExecutionReporter { getFlowExecutionReport(contextId: string); listFlowExecutions(options?: ListFlowExecutionsOptions) }
+class FlowExecutionSettings { get(target: FlowSettingTarget); set(target: FlowSettingTarget, options: SetFlowSettingsOptions) }
+class FlowCopier { copyVerified(options: CopyFlowVerifiedOptions): Promise<FlowCopyVerifiedResult> }
+class FlowRemover { delete(options: DeleteFlowOptions): Promise<DeleteFlowResult>; countOwned(flowSysId: string): Promise<FlowOwnedCounts> }
+
+// Primitives
+class GraphQLRequest { query<T>(document, variables?, options?); mutate<T>(document, variables?, options?) }
+class FlowSafeEdit { static creationLease(flowSysId); readStatus(flowSysId); withEdit<T>(flowSysId, lastUpdated, operation); releaseOwn(flowSysId); releaseAfterCreate(flowSysId) }
+class FlowVersions { list(flowSysId, options?); createVerified(options: CreateFlowVersionOptions) }
+class FlowCaptureVerifier { resolveContext(): Promise<FlowCaptureContext>; verify(options: FlowCaptureOptions): Promise<FlowCaptureReport> }
+```
+
 ### FormRecordWriter
 
 Writes a record through its classic UI form, the way a browser does — the path that saves

@@ -1,4 +1,5 @@
 import { HTTPRequest } from "../../comm/http/HTTPRequest";
+import { isReadOnlyGraphQLDocument } from "../../util/GraphQLDocument";
 import { Requirement, Verb } from "../PolicyTypes";
 
 /**
@@ -32,7 +33,8 @@ interface FloorRule {
      * where the same path is also read with a GET, so the floor does not refuse reads.
      */
     readonly methods?: readonly string[];
-    matches(path: string, query: Record<string, unknown>): boolean;
+    /** `request` is the whole request, for the rules that must read its body (GraphQL). */
+    matches(path: string, query: Record<string, unknown>, request: HTTPRequest): boolean;
 }
 
 const pathIs = (needle: string) => (path: string) => path.split("?")[0].endsWith(needle);
@@ -41,6 +43,59 @@ const pathMatches = (pattern: RegExp) => (path: string) => pattern.test(path.spl
 /** An sn_appclient appmanager route, versioned or not, followed by anything but more of its name. */
 const appClientRoute = (route: string) =>
     pathMatches(new RegExp(`/api/+sn_appclient/+(?:v\\d+/+)?appmanager/+${route}(?![\\w-])`, "i"));
+
+/**
+ * The GraphQL document(s) a request carries, read the way the server could: from the JSON
+ * body, from a string body, from form fields, and from a `?query=` parameter. Every source
+ * that is present counts, so a read-only JSON body cannot hide a mutation in the URL.
+ */
+function graphQLPayloadIsReadOnly(payload: unknown): boolean {
+    const isReadOnlyOperation = (entry: unknown): boolean =>
+        entry !== null && typeof entry === "object" && !Array.isArray(entry)
+        && isReadOnlyGraphQLDocument((entry as Record<string, unknown>)["query"]);
+    if (Array.isArray(payload)) {
+        // A batch: every operation in it must be a read, and an empty batch proves nothing.
+        return payload.length > 0 && (payload as unknown[]).every(isReadOnlyOperation);
+    }
+    return isReadOnlyOperation(payload);
+}
+
+/**
+ * True only when every GraphQL document the request carries is provably read-only. A
+ * missing, non-string or unparsable document is not read-only, so the floor fails closed.
+ */
+function isReadOnlyGraphQLRequest(request: HTTPRequest): boolean {
+    let sources = 0;
+    const json: unknown = request.json;
+    if (json !== null && json !== undefined) {
+        sources++;
+        if (!graphQLPayloadIsReadOnly(json)) return false;
+    }
+    const body: unknown = request.body;
+    if (body !== null && body !== undefined && body !== "") {
+        sources++;
+        let parsed: unknown = body;
+        if (typeof body === "string") {
+            try {
+                parsed = JSON.parse(body) as unknown;
+            } catch {
+                return false;
+            }
+        }
+        if (!graphQLPayloadIsReadOnly(parsed)) return false;
+    }
+    const fields: unknown = request.fields;
+    if (fields !== null && typeof fields === "object" && Object.keys(fields).length > 0) {
+        sources++;
+        if (!graphQLPayloadIsReadOnly(fields)) return false;
+    }
+    const query: unknown = request.query;
+    if (query !== null && typeof query === "object" && "query" in query) {
+        sources++;
+        if (!isReadOnlyGraphQLDocument((query as Record<string, unknown>)["query"])) return false;
+    }
+    return sources > 0;
+}
 
 /** Every method except GET: the debugger reads its breakpoints over the same paths. */
 const NOT_GET = ["post", "put", "patch", "delete"] as const;
@@ -128,6 +183,34 @@ const FLOOR: readonly FloorRule[] = [
         methods: NOT_GET,
         matches: (p) => pathMatches(/\/api\/now\/processflow\/debug\/(?:start|command)\//)(p),
     },
+    // Publishing a flow or subflow (FlowPublisher) compiles its runtime snapshot and arms its
+    // trigger, which runs server-side logic after the request: the same reasoning as the
+    // scheduled-job rules, and the script path (FlowManager.publishFlow) already needs
+    // execute. So `--deny-execute` blocks publishing. Anchored at the end so the definition
+    // read (`GET /processflow/flow/<id>`) and other sub-resources stay as they were; tolerant
+    // of doubled slashes, a version segment and case, since these are minimums.
+    {
+        why: "flow designer publish (snapshot or subflow) — arms a trigger that runs server-side logic",
+        verbs: ["write", "execute"],
+        methods: ["post"],
+        matches: (p) => pathMatches(/\/api\/+now\/+(?:v\d+\/+)?processflow\/+flow\/+[^/]+\/+(?:snapshot|subflow)\/*$/i)(p),
+    },
+    // Saving a custom action definition (ActionDesigner, NSE-134) writes its steps, and a
+    // step can be a script step: the save is writing code. Anchored at the end so the
+    // definition read (GET of the same path), `/test` (its own rule above) and
+    // `/step_instances` keep their classification; PUT only, since that is the save verb.
+    {
+        why: "flow designer custom action definition save — carries script steps",
+        verbs: ["write", "execute"],
+        methods: ["put"],
+        matches: (p) => pathMatches(/\/api\/+now\/+(?:v\d+\/+)?processflow\/+action\/+action_types\/+[^/]+\/*$/i)(p),
+    },
+    {
+        why: "flow and action activation (wfa_fluent/activate_flows) — arms triggers that run server-side logic",
+        verbs: ["write", "execute"],
+        methods: ["post"],
+        matches: (p) => pathMatches(/\/api\/+now\/+(?:v\d+\/+)?wfa_fluent\/+activate_flows\/*$/i)(p),
+    },
     // NOTE: /xmlhttp.do is deliberately NOT a floor rule, even though the most
     // destructive call in the library (Application.uninstall) goes through it. The same
     // endpoint is used to READ — syslog tailing POSTs to it — and a floor rule cannot be
@@ -198,6 +281,19 @@ const FLOOR: readonly FloorRule[] = [
         verbs: ["write", "execute"],
         methods: ["post"],
         matches: (p, q) => formPath(SCHEDULED_TABLES)(p) && !isFormDelete(q),
+    },
+    // GraphQL: one endpoint for reads and writes, so the verb says nothing and the body
+    // decides. Flow Designer's edit-lock status read is a POST `query`, and must pass a
+    // read-only policy; every flow patch and lock change is a `mutation`. No `methods`:
+    // a GET carrying `?query=mutation ...` is a write too. Anything the document check
+    // cannot prove is a read, including a missing or unparsable body, is a write, and a
+    // `requires: READ_ONLY` declaration cannot lower this. Flow patches need write only;
+    // a draft runs nothing.
+    {
+        why: "GraphQL document that is not provably a read-only query",
+        verbs: ["write"],
+        matches: (p, _q, request) =>
+            pathMatches(/\/api\/+now\/+graphql(?=[/;?#]|$)/i)(p) && !isReadOnlyGraphQLRequest(request),
     },
     {
         why: "sysparm_delete_all",
@@ -285,7 +381,7 @@ export function floorFor(request: HTTPRequest): { verbs: Verb[]; reasons: string
         if (rule.methods && !rule.methods.includes(method)) {
             continue;
         }
-        if (paths.some((path) => rule.matches(path, query))) {
+        if (paths.some((path) => rule.matches(path, query, request))) {
             rule.verbs.forEach((v) => verbs.add(v));
             reasons.push(rule.why);
         }

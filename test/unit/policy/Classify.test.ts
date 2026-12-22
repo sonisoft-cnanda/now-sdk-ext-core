@@ -419,3 +419,127 @@ describe("reasons", () => {
         expect(floorFor(req({ method: "GET" })).reasons).toEqual([]);
     });
 });
+
+describe("GraphQL — the body decides, and it fails closed (NSE-113)", () => {
+    const GRAPHQL = "/api/now/graphql";
+    const FLOW_ID = "46ab7fd593d51b10aacd7bfdfaba108d";
+    // Real documents from the Phase 0 spike (flow-probe/wire.jsonl, dev528548).
+    const SAFE_EDIT_READ = `query {global {snFlowDesigner {safeEdit(safeEditInput:{read:"${FLOW_ID}"}){status{canUserEdit currentEditor}}}}}`;
+    const SAFE_EDIT_DELETE = `mutation {global {snFlowDesigner {safeEdit(safeEditInput:{delete:"${FLOW_ID}"}){deleteResult{deleteSuccess id}}}}}`;
+    const SAFE_EDIT_UPSERT = `mutation {global {snFlowDesigner {safeEdit(safeEditInput:{upsert:{flowId:"${FLOW_ID}" lastUpdated:"2026-12-21 04:14:07"}}){status{canUserEdit currentEditor clientFlowStale}}}}}`;
+    const FLOW_PATCH = `mutation { global { snFlowDesigner { flow(flowPatch: {flowId: "${FLOW_ID}", stages: {insert: [{stageId: "cce1a46f-01e0-440a-a0fa-4dd5b863500e", label: "Spike stage", value: "spike_stage", type: "standard", duration: "1970-01-01 00:00:00", ancestorArrPos: "0", flow: "${FLOW_ID}", alwaysShow: true, order: 1, componentIndexes: [1], states: [{label: "Pending - has not started", name: "pending"}, {label: "In progress", name: "in_progress"}, {label: "Skipped", name: "skipped"}, {label: "Completed", name: "complete"}, {label: "Error", name: "error"}]}]}}) { id stages { inserts { sysId } } } } } }`;
+
+    /** What GraphQLRequest.query / mutate build. */
+    const gql = (document: unknown, over: Partial<HTTPRequest> = {}): HTTPRequest =>
+        req({ method: "post", path: GRAPHQL, json: { query: document, variables: {} } as object, ...over });
+
+    const FLOOR_REASON = "GraphQL document that is not provably a read-only query";
+
+    it("graphql_query_with_read_only_declaration_needs_nothing", () => {
+        const result = classify(gql(SAFE_EDIT_READ, { requires: READ_ONLY }));
+        expect(result.verbs).toEqual([]);
+        expect(result.reasons).toEqual([]);
+    });
+
+    it("a plain query is not floored, so only the POST default applies without a declaration", () => {
+        expect(floorFor(gql("query { global { a } }")).verbs).toEqual([]);
+        expect(classify(gql("query { global { a } }")).verbs).toEqual(["write"]);
+    });
+
+    it("graphql_mutation_needs_write", () => {
+        const result = classify(gql("mutation { global { a } }"));
+        expect(result.verbs).toEqual(["write"]);
+        expect(result.reasons).toEqual([FLOOR_REASON]);
+    });
+
+    it("graphql_mutation_declared_read_only_still_needs_write", () => {
+        const result = classify(gql(SAFE_EDIT_DELETE, { requires: READ_ONLY }));
+        expect(result.verbs).toEqual(["write"]);
+        expect(result.target).toBe("instance");
+        // Nor can a local target move it off the instance.
+        expect(classify(gql(SAFE_EDIT_DELETE, { requires: { verbs: [], target: "local" } })).target).toBe("instance");
+    });
+
+    it("graphql_missing_body_needs_write", () => {
+        const declared = { requires: READ_ONLY };
+        expect(classify(req({ method: "post", path: GRAPHQL, ...declared })).verbs).toEqual(["write"]);
+        expect(classify(req({ method: "post", path: GRAPHQL, body: "{not json", ...declared })).verbs).toEqual(["write"]);
+        expect(classify(req({ method: "post", path: GRAPHQL, json: { variables: {} }, ...declared })).verbs).toEqual(["write"]);
+        expect(classify(gql(42, declared)).verbs).toEqual(["write"]);
+        expect(classify(gql(null, declared)).verbs).toEqual(["write"]);
+        expect(classify(req({ method: "post", path: GRAPHQL, json: [], ...declared })).verbs).toEqual(["write"]);
+        expect(classify(req({ method: "get", path: GRAPHQL })).verbs).toEqual(["write"]);
+    });
+
+    it("reads a document from a JSON string body", () => {
+        const read = JSON.stringify({ query: SAFE_EDIT_READ, variables: {} });
+        const write = JSON.stringify({ query: SAFE_EDIT_DELETE, variables: {} });
+        expect(classify(req({ method: "post", path: GRAPHQL, body: read, requires: READ_ONLY })).verbs).toEqual([]);
+        expect(classify(req({ method: "post", path: GRAPHQL, body: write, requires: READ_ONLY })).verbs).toEqual(["write"]);
+    });
+
+    it("graphql_mutation_keyword_inside_string_is_a_read", () => {
+        const doc = 'query { global { a(note: "mutation { delete }") { b } } }';
+        expect(classify(gql(doc, { requires: READ_ONLY })).verbs).toEqual([]);
+    });
+
+    it("graphql_comment_hiding_mutation_is_ignored", () => {
+        const doc = "# mutation { delete }\nquery { global { a } }";
+        expect(classify(gql(doc, { requires: READ_ONLY })).verbs).toEqual([]);
+        // ...and a comment cannot hide a real mutation either.
+        expect(classify(gql("# query\nmutation { a }", { requires: READ_ONLY })).verbs).toEqual(["write"]);
+    });
+
+    it("a query named mutation is treated as a write (fails closed)", () => {
+        expect(classify(gql("query mutation { a }", { requires: READ_ONLY })).verbs).toEqual(["write"]);
+        expect(classify(gql("subscription { a }", { requires: READ_ONLY })).verbs).toEqual(["write"]);
+        expect(classify(gql("query { a ", { requires: READ_ONLY })).verbs).toEqual(["write"]);
+    });
+
+    it("graphql_batch_with_one_mutation_needs_write", () => {
+        const batch = [{ query: SAFE_EDIT_READ }, { query: SAFE_EDIT_DELETE }];
+        expect(classify(req({ method: "post", path: GRAPHQL, json: batch, requires: READ_ONLY })).verbs).toEqual(["write"]);
+        expect(classify(req({ method: "post", path: GRAPHQL, body: JSON.stringify(batch), requires: READ_ONLY })).verbs)
+            .toEqual(["write"]);
+        const reads = [{ query: SAFE_EDIT_READ }, { query: "{ a }" }];
+        expect(classify(req({ method: "post", path: GRAPHQL, json: reads, requires: READ_ONLY })).verbs).toEqual([]);
+    });
+
+    it.each(["/api/now//graphql", "/API/NOW/graphql", "/api/now/graphql;x", "/api/now/graphql/", "/api/now/graphql?x=1"])(
+        "graphql_path_spellings: %s",
+        (path) => {
+            expect(classify(gql(SAFE_EDIT_DELETE, { path, requires: READ_ONLY })).verbs).toEqual(["write"]);
+            expect(classify(gql(SAFE_EDIT_READ, { path, requires: READ_ONLY })).verbs).toEqual([]);
+        },
+    );
+
+    it("graphql_like_path_is_not_matched", () => {
+        const r = gql(SAFE_EDIT_DELETE, { path: "/api/now/graphql_other", requires: READ_ONLY });
+        expect(floorFor(r).verbs).toEqual([]);
+        expect(classify(r).verbs).toEqual([]);
+    });
+
+    it("graphql_get_with_mutation_in_query_param_needs_write", () => {
+        const r = req({ method: "GET", path: GRAPHQL, query: { query: SAFE_EDIT_DELETE } });
+        expect(classify(r).verbs).toEqual(["write"]);
+        const read = req({ method: "GET", path: GRAPHQL, query: { query: SAFE_EDIT_READ } });
+        expect(classify(read).verbs).toEqual([]);
+    });
+
+    it("a read-only JSON body cannot hide a mutation in the query string", () => {
+        const r = gql(SAFE_EDIT_READ, { query: { query: SAFE_EDIT_DELETE }, requires: READ_ONLY });
+        expect(classify(r).verbs).toEqual(["write"]);
+    });
+
+    it("classifies the spike's real documents", () => {
+        expect(classify(gql(SAFE_EDIT_READ, { requires: READ_ONLY })).verbs).toEqual([]);
+        for (const doc of [SAFE_EDIT_DELETE, SAFE_EDIT_UPSERT, FLOW_PATCH]) {
+            expect(classify(gql(doc, { requires: READ_ONLY })).verbs).toEqual(["write"]);
+            expect(classify(gql(doc)).verbs).toEqual(["write"]);
+        }
+    });
+
+    it("a flow patch needs write only, not execute", () => {
+        expect(classify(gql(FLOW_PATCH)).verbs).toEqual(["write"]);
+    });
+});

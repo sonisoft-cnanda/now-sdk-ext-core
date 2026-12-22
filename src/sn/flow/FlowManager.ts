@@ -351,6 +351,12 @@ export class FlowManager {
      * Flows deployed via the ServiceNow SDK land in an unpublished/draft state
      * and must be published before they can be run.
      *
+     * This is the background-script path: it runs `sn_fd.FlowAPI.publish('<sys_id>')` through
+     * `BackgroundScriptExecutor`, creates no version row, and reports only what the script printed.
+     * To publish the way Flow Designer's Activate button does (the snapshot or subflow endpoint, a
+     * verified `Activate/Publish` version, `active=true` and the master snapshot read back), use
+     * {@link FlowPublisher.publish}; for flows and custom actions in bulk, {@link FlowPublisher.activateArtifacts}.
+     *
      * @param flowIdentifier Either a sys_id (32-char hex) or scoped_name (e.g. "x_myapp.my_flow")
      * @param scope Optional scope context for BackgroundScriptExecutor
      * @returns FlowPublishResult with success/failure status
@@ -1185,6 +1191,7 @@ export class FlowManager {
         try {
             resolved = await this._resolveFlowIdentifier(options.sourceFlowId);
         } catch (error) {
+            if (isPolicyRefusal(error)) throw error;
             const err = error as Error;
             return {
                 success: false,
@@ -1234,6 +1241,7 @@ export class FlowManager {
                 rawResponse: apiResult
             };
         } catch (error) {
+            if (isPolicyRefusal(error)) throw error;
             const err = error as Error;
             this._logger.error(`Error copying flow "${options.sourceFlowId}": ${err.message}`);
             return {

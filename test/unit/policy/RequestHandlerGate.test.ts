@@ -148,6 +148,16 @@ describe("--deny-execute on flow designer runs", () => {
         await expect(config(request({ method: "POST", path: `${PF}/operations/flow/context/${CTX}/cancel` }))).resolves.toBeDefined();
         await expect(config(request({ method: "POST", path: `${PF}/debug/breakpoints/${CTX}` }))).resolves.toBeDefined();
     });
+
+    it("refuses publishing a flow or subflow and activating artifacts (NSE-130), but not reading the definition", async () => {
+        const FLOW = "a96b7fd593d51b10aacd7bfdfaba1062";
+        await expect(config(request({ method: "POST", path: `${PF}/flow/${FLOW}/snapshot` }))).rejects.toThrow(/execute/i);
+        await expect(config(request({ method: "POST", path: `${PF}/flow/${FLOW}/subflow`,
+            query: { sysparm_transaction_scope: "global" } }))).rejects.toThrow(/execute/i);
+        await expect(config(request({ method: "POST", path: "/api/now/wfa_fluent/activate_flows" }))).rejects.toThrow(/execute/i);
+        await expect(config(request({ method: "GET", path: `${PF}/flow/${FLOW}`,
+            query: { sysparm_transaction_scope: "global" } }))).resolves.toBeDefined();
+    });
 });
 
 describe("scheduled jobs at the wire (NSE-28)", () => {
@@ -194,5 +204,54 @@ describe("logging a refused request", () => {
         expect(isPolicyRefusal(error)).toBe(true);
         expect(JSON.stringify(logged.mock.calls)).not.toContain("secret");
         logged.mockRestore();
+    });
+});
+
+describe("GraphQL at the wire (NSE-113)", () => {
+    const config = (r: never) =>
+        (handler as never as { getRequestConfig(x: never): Promise<unknown> }).getRequestConfig(r);
+    const FLOW_ID = "a96b7fd593d51b10aacd7bfdfaba1062";
+    const SAFE_EDIT_READ = `query {global {snFlowDesigner {safeEdit(safeEditInput:{read:"${FLOW_ID}"}){status{canUserEdit currentEditor}}}}}`;
+    const SAFE_EDIT_DELETE = `mutation {global {snFlowDesigner {safeEdit(safeEditInput:{delete:"${FLOW_ID}"}){deleteResult{deleteSuccess id}}}}}`;
+    const HEADERS = { "Content-Type": "application/json", Accept: "application/json" };
+    /** The request GraphQLRequest.query sends. */
+    const query = (document: string) => request({
+        method: "post", path: "/api/now/graphql", headers: HEADERS, query: null, body: null,
+        json: { query: document, variables: {} }, requires: READ_ONLY,
+    });
+    /** The request GraphQLRequest.mutate sends. */
+    const mutation = (document: string) => request({
+        method: "post", path: "/api/now/graphql", headers: HEADERS, query: null, body: null,
+        json: { query: document, variables: {} },
+    });
+
+    it.each([
+        ["read-only", ["write", "execute"]],
+        ["deny-write", ["write"]],
+    ] as const)("under %s, permits the safe-edit status query", async (name, denied) => {
+        installPolicy([denyLayer(name, denied), allowAllLayer()]);
+        await expect(config(query(SAFE_EDIT_READ))).resolves.toBeDefined();
+    });
+
+    it.each([
+        ["read-only", ["write", "execute"]],
+        ["deny-write", ["write"]],
+    ] as const)("under %s, refuses a mutation, even one declared read-only", async (name, denied) => {
+        installPolicy([denyLayer(name, denied), allowAllLayer()]);
+        const refused = await config(mutation(SAFE_EDIT_DELETE)).catch((e: unknown) => e);
+        expect(isPolicyRefusal(refused)).toBe(true);
+        await expect(config(query(SAFE_EDIT_DELETE))).rejects.toThrow(/write/i);
+    });
+
+    it("with deny-by-default, a pure query passes and a mutation is refused", async () => {
+        installPolicy([]);
+        await expect(config(query(SAFE_EDIT_READ))).resolves.toBeDefined();
+        await expect(config(mutation(SAFE_EDIT_DELETE))).rejects.toThrow(/write/i);
+    });
+
+    it("refuses a mutation through post() before anything is sent", async () => {
+        installPolicy([denyLayer("read-only", ["write", "execute"]), allowAllLayer()]);
+        const error = await handler.post(query(SAFE_EDIT_DELETE)).catch((e: unknown) => e);
+        expect(isPolicyRefusal(error)).toBe(true);
     });
 });

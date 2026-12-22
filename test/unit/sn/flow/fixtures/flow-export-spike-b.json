@@ -1,0 +1,342 @@
+{
+ "source": "now-sdk-ext/.nex-agent-review/flow-probe/wire.jsonl entry 127 (Phase 0 spike, dev528548, flow B: If/Else, nested steps, a flow variable and a stage); ProcessFlow read result.data, trimmed to the fields the exporter reads",
+ "path": "/api/now/processflow/flow/46ab7fd593d51b10aacd7bfdfaba108d",
+ "query": {
+  "sysparm_transaction_scope": "global"
+ },
+ "definition": {
+  "id": "46ab7fd593d51b10aacd7bfdfaba108d",
+  "name": "nexspike-flow-20261221041230 B full",
+  "description": "NSE-108 phase 0 spike (test only, do not promote). nexspike-flow-20261221041230",
+  "scope": "global",
+  "type": "flow",
+  "status": "draft",
+  "active": false,
+  "runAs": "user",
+  "subFlowInstances": [],
+  "inputs": [
+   {
+    "id": "41cbff1993d51b10aacd7bfdfaba100d",
+    "label": "Record",
+    "name": "current",
+    "type": "document_id",
+    "type_label": "Document ID",
+    "order": 100,
+    "mandatory": true,
+    "readonly": false,
+    "reference": "",
+    "defaultValue": ""
+   },
+   {
+    "id": "85cbff1993d51b10aacd7bfdfaba101f",
+    "label": "Table Name",
+    "name": "table_name",
+    "type": "table_name",
+    "type_label": "Table Name",
+    "order": 101,
+    "mandatory": false,
+    "readonly": false,
+    "reference": "",
+    "defaultValue": ""
+   }
+  ],
+  "outputs": [],
+  "flowVariables": [
+   {
+    "id": "63abbb1993d51b10aacd7bfdfaba10dc",
+    "label": "Spike note",
+    "name": "spike_note",
+    "type": "string",
+    "type_label": "String",
+    "hint": "",
+    "order": 1,
+    "extended": false,
+    "mandatory": false,
+    "readonly": false,
+    "maxsize": 65000,
+    "data_structure": "",
+    "reference": "",
+    "reference_display": "",
+    "ref_qual": "",
+    "choiceOption": "",
+    "table": "",
+    "columnName": "",
+    "defaultValue": "",
+    "use_dependent": false,
+    "dependent_on": "",
+    "show_ref_finder": false,
+    "local": false,
+    "attributes": {
+     "element_mapping_provider": "com.glide.flow_design.action.data.FlowDesignVariableMapper",
+     "uiType": "string",
+     "uiUniqueId": "c7296558-f4c8-45cd-b42b-4d6a8b2d614e"
+    },
+    "value": "",
+    "display_value": "",
+    "sys_class_name": "",
+    "scriptActive": false
+   }
+  ],
+  "stages": {
+   "076d6158-6b26-47bf-8d8c-56ff27c04ca7": {
+    "id": "a0db335993d51b10aacd7bfdfaba10e7",
+    "stageId": "076d6158-6b26-47bf-8d8c-56ff27c04ca7",
+    "componentIndexes": [
+     1
+    ],
+    "label": "Spike stage",
+    "value": "spike_stage",
+    "type": "standard",
+    "duration": "1970-01-01 00:00:00",
+    "ancestorStageId": "",
+    "ancestorCompId": "",
+    "ancestralIfElseLogic": "",
+    "ancestorArrPos": 0,
+    "states": {
+     "in_progress": "In progress",
+     "complete": "Completed",
+     "error": "Error",
+     "pending": "Pending - has not started",
+     "skipped": "Skipped"
+    },
+    "flow": "46ab7fd593d51b10aacd7bfdfaba108d",
+    "alwaysShow": true,
+    "order": 1
+   }
+  },
+  "triggerInstances": [
+   {
+    "id": "5fabbb1993d51b10aacd7bfdfaba10d7",
+    "name": "Created",
+    "type": "record_create",
+    "triggerDefinitionId": "798916a0c31322002841b63b12d3ae7c",
+    "inputs": [
+     {
+      "name": "condition",
+      "value": "short_descriptionSTARTSWITHnexspike-flow-20261221041230-never",
+      "displayValue": "short_descriptionSTARTSWITHnexspike-flow-20261221041230-never",
+      "parameter": {
+       "type": "conditions",
+       "defaultValue": ""
+      }
+     },
+     {
+      "name": "run_on_extended",
+      "value": "false",
+      "displayValue": "false",
+      "parameter": {
+       "type": "choice",
+       "defaultValue": "false"
+      }
+     },
+     {
+      "name": "run_flow_in",
+      "value": "any",
+      "displayValue": "any",
+      "parameter": {
+       "type": "choice",
+       "defaultValue": "any"
+      }
+     },
+     {
+      "name": "run_when_user_list",
+      "value": "",
+      "displayValue": "",
+      "parameter": {
+       "type": "glide_list",
+       "defaultValue": ""
+      }
+     },
+     {
+      "name": "run_when_setting",
+      "value": "both",
+      "displayValue": "both",
+      "parameter": {
+       "type": "choice",
+       "defaultValue": "both"
+      }
+     },
+     {
+      "name": "run_when_user_setting",
+      "value": "any",
+      "displayValue": "any",
+      "parameter": {
+       "type": "choice",
+       "defaultValue": "any"
+      }
+     },
+     {
+      "name": "table",
+      "value": "incident",
+      "displayValue": "Incident",
+      "parameter": {
+       "type": "table_name",
+       "defaultValue": ""
+      }
+     }
+    ]
+   }
+  ],
+  "actionInstances": [
+   {
+    "id": "2fabbb1993d51b10aacd7bfdfaba10fd",
+    "order": "1",
+    "uiUniqueIdentifier": "4dbce828-ba56-44d4-9831-1219d025d2a3",
+    "parent": "",
+    "actionTypeSysId": "0e0ae8c2531003003bf1d9109ec587c8",
+    "actionType": {
+     "name": "Log",
+     "internal_name": "log"
+    },
+    "inputs": [
+     {
+      "name": "log_level",
+      "value": "info",
+      "displayValue": "Info",
+      "parameter": {
+       "type": "choice",
+       "defaultValue": "info"
+      }
+     },
+     {
+      "name": "log_message",
+      "value": "nexspike-flow-20261221041230 B",
+      "displayValue": "nexspike-flow-20261221041230 B",
+      "parameter": {
+       "type": "string",
+       "defaultValue": ""
+      }
+     }
+    ]
+   },
+   {
+    "id": "e3abbb1993d51b10aacd7bfdfaba10ff",
+    "order": "3",
+    "uiUniqueIdentifier": "c41247fd-e8c9-4688-89b7-7909c68823e4",
+    "parent": "c783c8c6-3928-43d3-81a1-25bcef706104",
+    "actionTypeSysId": "baf174c8c3c232002841b63b12d3aee4",
+    "actionType": {
+     "name": "Update Record",
+     "internal_name": "update_record"
+    },
+    "inputs": [
+     {
+      "name": "record",
+      "value": "{{Created_1.current}}",
+      "displayValue": "",
+      "parameter": {
+       "type": "document_id",
+       "defaultValue": ""
+      }
+     },
+     {
+      "name": "values",
+      "value": "description=if branch",
+      "displayValue": "description=if branch",
+      "parameter": {
+       "type": "template_value",
+       "defaultValue": ""
+      }
+     },
+     {
+      "name": "table_name",
+      "value": "incident",
+      "displayValue": "incident",
+      "parameter": {
+       "type": "table_name",
+       "defaultValue": ""
+      }
+     }
+    ]
+   },
+   {
+    "id": "efabbb1993d51b10aacd7bfdfaba10ff",
+    "order": "5",
+    "uiUniqueIdentifier": "c96df72d-a9b9-4569-b15a-f93a4de5a069",
+    "parent": "f68943ac-87e9-42c2-b9ce-a07a1aa3c458",
+    "actionTypeSysId": "0e0ae8c2531003003bf1d9109ec587c8",
+    "actionType": {
+     "name": "Log",
+     "internal_name": "log"
+    },
+    "inputs": [
+     {
+      "name": "log_level",
+      "value": "warn",
+      "displayValue": "Warning",
+      "parameter": {
+       "type": "choice",
+       "defaultValue": "info"
+      }
+     },
+     {
+      "name": "log_message",
+      "value": "else branch",
+      "displayValue": "else branch",
+      "parameter": {
+       "type": "string",
+       "defaultValue": ""
+      }
+     }
+    ]
+   }
+  ],
+  "flowLogicInstances": [
+   {
+    "id": "ebabfb1993d51b10aacd7bfdfaba1001",
+    "order": "2",
+    "uiUniqueIdentifier": "c783c8c6-3928-43d3-81a1-25bcef706104",
+    "parent": "",
+    "connectedTo": "",
+    "definitionId": "af4e1945c3e232002841b63b12d3ae3e",
+    "name": "If: {{Created_1.current.priority}}=1",
+    "type": "flowlogic",
+    "flowVariables": [],
+    "outputsToAssign": [],
+    "flowLogicDefinition": {
+     "id": "af4e1945c3e232002841b63b12d3ae3e",
+     "name": "If",
+     "type": "IF"
+    },
+    "inputs": [
+     {
+      "name": "condition",
+      "value": "{{Created_1.current.priority}}=1",
+      "displayValue": "{{Created_1.current.priority}}=1",
+      "parameter": {
+       "type": "string",
+       "defaultValue": ""
+      }
+     },
+     {
+      "name": "condition_name",
+      "value": "",
+      "displayValue": "",
+      "parameter": {
+       "type": "string",
+       "defaultValue": ""
+      }
+     }
+    ]
+   },
+   {
+    "id": "fbabfb1993d51b10aacd7bfdfaba1004",
+    "order": "4",
+    "uiUniqueIdentifier": "f68943ac-87e9-42c2-b9ce-a07a1aa3c458",
+    "parent": "",
+    "connectedTo": "",
+    "definitionId": "1f781bf3c32232002841b63b12d3aee6",
+    "name": "Else: ",
+    "type": "flowlogic",
+    "flowVariables": [],
+    "outputsToAssign": [],
+    "flowLogicDefinition": {
+     "id": "1f781bf3c32232002841b63b12d3aee6",
+     "name": "Else",
+     "type": "ELSE"
+    },
+    "inputs": []
+   }
+  ]
+ }
+}
