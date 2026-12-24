@@ -49,6 +49,33 @@ export interface PreviewProblems {
     truncated: boolean;
 }
 
+/** One update of a set. */
+export interface RetrievedUpdate {
+    sysId: string;
+    /** Update name, for example `sys_script_<sys_id>`. */
+    name: string;
+    /** For example "Business Rule". */
+    type: string;
+    targetName: string;
+    /** `INSERT_OR_UPDATE` or `DELETE`. */
+    action: string;
+    /** What a commit does with it, as far as the preview says: `commit`, `skip`, `skip_collision`, or null before a preview. */
+    proposedAction: string | null;
+}
+
+/** What a commit would apply. */
+export interface RetrievedContents {
+    set: RetrievedUpdateSet;
+    /** Up to 2000. */
+    updates: RetrievedUpdate[];
+    /** Updates by type and action, without those that are skipped. */
+    summary: Array<{ type: string; action: string; count: number }>;
+    /** Updates that a commit leaves out. */
+    skipped: number;
+    /** True when there are more than were read. */
+    truncated: boolean;
+}
+
 /** Result of `preview`. */
 export interface PreviewResult extends PreviewProblems {
     set: RetrievedUpdateSet;
