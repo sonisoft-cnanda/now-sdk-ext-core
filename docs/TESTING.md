@@ -478,8 +478,8 @@ Pass several suite paths to run them together. Each scenario has a timeout of on
 out, retires, republishes and recalls test articles, and deletes them. The platform does not allow article
 approvals to be deleted, so each run leaves one cancelled `sysapproval_approver` row.
 
-`test/integration/sn/script/ScriptSafety_IT.test.ts` uses the same opt-in and guard. It records a run for rollback,
-fails and cancels scripts, and deletes the `cmn_location` rows it makes.
+`test/integration/sn/script/ScriptSafety_IT.test.ts` uses the same opt-in and guard. It records runs and rolls
+them back, fails and cancels scripts, runs a fix script, and deletes the `cmn_location` rows it makes.
 
 ### The guard
 

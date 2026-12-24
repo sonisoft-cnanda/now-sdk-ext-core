@@ -295,6 +295,13 @@ const FLOOR: readonly FloorRule[] = [
         matches: (p, _q, request) =>
             pathMatches(/\/api\/+now\/+graphql(?=[/;?#]|$)/i)(p) && !isReadOnlyGraphQLRequest(request),
     },
+    // Rolling back a script run or a delete rewrites records. Narrow, as for sysparm_delete_all: /xmlhttp.do also serves
+    // reads. Write only: it runs no caller code, and undoing must stay possible under --deny-execute.
+    {
+        why: "rollback worker (AJAXRollbackWorker) reverts recorded writes",
+        verbs: ["write"],
+        matches: (p, q) => pathMatches(/(?:^|\/)xmlhttp\.do(?=[;/?#]|$)/i)(p) && q["sysparm_processor"] === "AJAXRollbackWorker",
+    },
     {
         why: "sysparm_delete_all",
         verbs: ["write"],

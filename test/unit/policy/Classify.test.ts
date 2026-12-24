@@ -539,6 +539,13 @@ describe("GraphQL — the body decides, and it fails closed (NSE-113)", () => {
         }
     });
 
+    it("the rollback worker needs write, whatever it declares, and other xmlhttp.do reads do not", () => {
+        const worker = (extra: object) => req({ method: "POST", path: "/xmlhttp.do", requires: READ_ONLY, ...extra });
+        expect(classify(worker({ fields: { sysparm_processor: "AJAXRollbackWorker", sysparm_name: "start" } })).verbs).toEqual(["write"]);
+        expect(classify(worker({ query: { sysparm_processor: "AJAXRollbackWorker" }, method: "GET" })).verbs).toEqual(["write"]);
+        for (const processor of ["AJAXProgressStatusChecker", "SyslogReader"]) expect(classify(worker({ fields: { sysparm_processor: processor } })).verbs).toEqual([]);
+    });
+
     it("a flow patch needs write only, not execute", () => {
         expect(classify(gql(FLOW_PATCH)).verbs).toEqual(["write"]);
     });

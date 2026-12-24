@@ -1,4 +1,4 @@
-# Background scripts: rollback recording and cancelling
+# Background scripts: rollback, cancelling and fix scripts
 
 `BackgroundScriptExecutor.executeScript(script, scope, instance, options)` runs a script on Scripts - Background.
 Without options the request is what it has always been.
@@ -34,4 +34,29 @@ says in `cancel.status` what is known:
 
 `executeScriptAuto` never falls back to a scheduled job after a stop, or when a rollback context or the sandbox was
 asked for. `OwnTransactionCanceller` is the cancel on its own: it stops only the request running in this client's
-session, and needs no permission.
+session, and needs no permission. It ends whatever that session is running: when several requests run at once through
+one `ServiceNowInstance` alias, a timeout can also cancel another of them.
+
+## Undoing a run
+
+```typescript
+const rollback = new ScriptRollbackManager(instance);
+const plan = await rollback.previewRollback(result.executionHistoryId);
+// { operations: [{ table: "incident", operation: "update", count: 3 }], total: 3, executedBy, started, script, ... }
+await rollback.runRollback(plan);
+```
+
+`previewRollback` only reads. It refuses a run that was not recorded, wrote nothing or was already rolled back.
+`runRollback` needs the admin role and `write` (not `execute`), refuses when the recorded operations differ from the
+plan, and starts the platform's own rollback worker once. It succeeds only when the worker finished **and** the
+rollback context reads `rolled_back`. Deleted records come back with their sys_id. Records that anything else has
+changed since are left as they are.
+
+After the worker was started every failure is a `RollbackOutcomeUnknownError` (`code:
+"NEX_ROLLBACK_OUTCOME_UNKNOWN"`): the rollback may have been applied. Check the record it names; do not start it again.
+
+## Stored fix scripts
+
+`FixScriptRunner.plan(nameOrSysId)` reads a `sys_script_fix` record; `run(plan)` runs it unchanged in its own scope,
+with its own "Record for rollback" setting and a timeout of 240 seconds. It does not use the platform's Run Fix Script
+worker, so there is no fix script log. A fix that needs longer than about four minutes belongs there.

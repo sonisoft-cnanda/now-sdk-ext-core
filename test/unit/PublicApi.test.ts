@@ -197,7 +197,7 @@ function exportedNames(): string[] {
 
     it('exports the script run options, stop error and canceller', () => {
         const names = exportedNames();
-        for (const name of ['BackgroundScriptRunOptions', 'ScriptStoppedError', 'isScriptStoppedError', 'OwnTransactionCanceller', 'detectPlatformScriptError', 'isCancelledByPlatform']) expect(names).toContain(name);
+        for (const name of ['BackgroundScriptRunOptions', 'ScriptStoppedError', 'isScriptStoppedError', 'OwnTransactionCanceller', 'ScriptRollbackManager', 'ScriptRollbackPlan', 'RollbackOutcomeUnknownError', 'FixScriptRunner', 'detectPlatformScriptError', 'isCancelledByPlatform']) expect(names).toContain(name);
     });
 
     it('exports the knowledge lifecycle types and keeps the script helper internal', () => {
