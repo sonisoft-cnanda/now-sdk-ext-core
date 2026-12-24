@@ -74,6 +74,35 @@ describe('SDK session renewal', () => {
         expect(provider).toHaveBeenCalledTimes(2);
     });
 
+    it.each([['a provider that returns the same token', true], ['no provider', false]])('keeps its session while the token is close to expiry: %s', async (_name, withProvider) => {
+        const initial = credential();
+        if (initial.type === 'oauth') initial.expires_at = Math.floor(Date.now() / 1000) + 600;
+        const provider = jest.fn(async () => ({...initial}));
+        const request = new ServiceNowRequest(new ServiceNowInstance({credential: initial, ...(withProvider ? {credentialProvider: provider} : {})}));
+        await request.get({...read});
+        const session = request.auth.getSession(), logins = calls.filter(({path}) => path === '/angular.do').length;
+        for (let i = 0; i < 5; i++) await request.get({...read});
+        expect(request.auth.getSession()).toBe(session);
+        expect(calls.filter(({path}) => path === '/angular.do')).toHaveLength(logins);
+        expect(requests).toBe(6);
+    });
+
+    it('starts a new session once when the provider has a new token', async () => {
+        let token = 'first', expires = Math.floor(Date.now() / 1000) + 600;
+        const provider = jest.fn(async () => ({...credential(), access_token: token, expires_at: expires}) as SessionCredentials);
+        const request = new ServiceNowRequest(new ServiceNowInstance({alias: 'test', credentialProvider: provider}));
+        await request.get({...read});
+        const first = request.auth.getSession();
+        await request.get({...read});
+        expect(request.auth.getSession()).toBe(first);
+        token = 'second'; expires += 1800;
+        await request.get({...read});
+        const second = request.auth.getSession();
+        expect(second).not.toBe(first);
+        await request.get({...read});
+        expect(request.auth.getSession()).toBe(second);
+    });
+
     it('renews and retries a read once after a 401', async () => {
         const provider = jest.fn(async () => credential());
         const request = new ServiceNowRequest(new ServiceNowInstance({credential: credential(), credentialProvider: provider}));
