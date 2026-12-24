@@ -377,6 +377,19 @@ export class RequestHandler implements IRequestHandler{
        }
     }
 
+    public async patch<T>(request: HTTPRequest) : Promise<IHttpResponse<T>> {
+        request.method = "PATCH";
+        try {
+            const response = await this.doRequest<T>(request);
+            this._logger.debug("Http PATCH Response Received", this.diagnostic(request, response, response.status));
+            response.bodyObject = response.data;
+            return response;
+        } catch (ex) {
+            this.logFailure("PATCH", request, ex, null);
+            throw this.toThrowable(ex, request);
+        }
+    }
+
     public async get<T>(request: HTTPRequest) : Promise<IHttpResponse<T>> {
         request.method = "GET";
         const response:IHttpResponse<T> = null;

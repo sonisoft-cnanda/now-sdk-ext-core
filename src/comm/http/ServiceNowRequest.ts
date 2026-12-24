@@ -53,12 +53,18 @@ export class ServiceNowRequest{
                 case "put":
                     resp = await this.put<T>(request);
                     break;
+                case "patch":
+                    resp = await this.patch<T>(request);
+                    break;
                 case "get":
                     resp = await this.get<T>(request);
                     break;
                 case "delete":
                     resp = await this.delete<T>(request);
                     break;
+                default:
+                    // Returning null here would look like a request that was made.
+                    throw new Error(`HTTP method "${request.method}" is not supported. Nothing was sent.`);
             }
 
         }else{
@@ -71,6 +77,14 @@ export class ServiceNowRequest{
     }
 
 
+
+    public async patch<T>(request: HTTPRequest): Promise<IHttpResponse<T>>{
+        if(!this.isLoggedIn())
+            await this.ensureLoggedIn();
+
+        if (!this._requestHandler.patch) throw new Error("This request handler cannot send PATCH. Nothing was sent.");
+        return await this._requestHandler.patch<T>(request);
+    }
 
     public async put<T>(request: HTTPRequest): Promise<IHttpResponse<T>>{
         if(!this.isLoggedIn())
