@@ -1,5 +1,6 @@
 import { ServiceNowInstance } from "../ServiceNowInstance";
 import { BackgroundScriptExecutor, BackgroundScriptExecutionResult } from "../BackgroundScriptExecutor";
+import { decodeScriptOutput } from "../../util/ScriptOutput";
 import { Logger } from "../../util/Logger";
 import {
     ExecuteFlowOptions,
@@ -1630,15 +1631,7 @@ export class FlowManager {
      * and appends <BR/> tags that must be removed before JSON parsing.
      */
     _decodeHtmlEntities(str: string): string {
-        return str
-            .replace(/<BR\s*\/?>/gi, '')
-            .replace(/&quot;/g, '"')
-            .replace(/&amp;/g, '&')
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&#39;/g, "'")
-            .replace(/&apos;/g, "'")
-            .trim();
+        return decodeScriptOutput(str);
     }
 
     /** Try to parse a line containing the result marker into a FlowScriptResultEnvelope. */
