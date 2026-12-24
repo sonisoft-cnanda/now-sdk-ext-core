@@ -1,3 +1,5 @@
+import type { CascadePreviewResult } from "./DeleteCascadePreview";
+
 // ============================================================
 // Options Types
 // ============================================================
@@ -52,6 +54,12 @@ export interface QueryDeleteOptions {
      * Defaults to 200. Maximum allowed: 10000.
      */
     limit?: number;
+
+    /**
+     * In a dry run, also show what the delete would cascade to (`DeleteCascadePreview`). Creates and removes a preview job,
+     * so it needs `write`. Ignored with `confirm`, and when nothing matches. Default false.
+     */
+    previewCascade?: boolean;
 
     /** Optional progress callback invoked periodically */
     onProgress?: (message: string) => void;
@@ -108,6 +116,12 @@ export interface QueryDeleteResult {
         sysId: string;
         error: string;
     }>;
+
+    /** With `previewCascade`: what all matching records (not only the first `limit`) would cascade to. */
+    cascade?: CascadePreviewResult;
+
+    /** With `previewCascade`: why there is no preview. The match count is still valid; what cascades is unknown. */
+    cascadeError?: string;
 
     /** Total execution time in milliseconds */
     executionTimeMs: number;

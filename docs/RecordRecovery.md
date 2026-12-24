@@ -1,4 +1,4 @@
-# Record recovery and history
+# Record recovery, delete impact and history
 
 ```typescript
 const deleted = new DeletedRecordManager(instance);
@@ -24,6 +24,26 @@ the result says why. Pass the record's own class (`incident`, not `task`).
   failure after it started is a `RollbackOutcomeUnknownError` that names what to check.
 - A restore is an insert, so business rules run. The platform removes the deletion's entry afterwards.
 - `findDeleted` returns the deleted record's application (`scope`) but never its field values.
+
+## Before deleting: what goes with it, and what points at it
+
+```typescript
+const dryRun = await new QueryBatchOperations(instance).queryDelete({ table: "incident", query, previewCascade: true });
+// dryRun.cascade: { tables: [{ table: "task_sla", count: 12 }, { table: "incident", count: 4 }], cascaded: 12, ... }
+
+const found = await new ReferenceFinder(instance).findReferences({ table: "sys_user_group", sysId });
+// found.records: [{ table: "incident", label: "INC0010091: ...", via: ["task.assignment_group"] }]
+```
+
+`previewCascade` uses the platform's own estimate: a Data Management delete job that is created, previewed and removed,
+and never run. So this dry run needs `write`. When there is no preview, `cascadeError` says why and the match count is
+still valid. Check `cascade.job.status`: `left behind` names a job to remove by hand.
+
+`findReferences` only reads. What it searches comes from the instance's dictionary: `where: "data"` (default) covers
+reference, list and document id fields of data tables; `where: "configuration"` covers customizations, also conditions
+and templates that hold the sys_id, and with `scripts` their scripts. It counts four tables at a time. A count that takes
+too long is cancelled on the instance, and after three of those the search stops. **`partial` means that "none found"
+does not mean none**; `sources` says which tables were not counted and why, and `notSearched` what never is.
 
 ## What changed on a record
 

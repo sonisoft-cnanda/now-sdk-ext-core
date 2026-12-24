@@ -4,6 +4,8 @@ import { ServiceNowRequest } from "../../comm/http/ServiceNowRequest";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { IHttpResponse } from "../../comm/http/IHttpResponse";
 import { HTTPRequest } from "../../comm/http/HTTPRequest";
+import { AggregateQuery } from "../aggregate/AggregateQuery";
+import { DeleteCascadePreview } from "./DeleteCascadePreview";
 import {
     QueryUpdateOptions,
     QueryDeleteOptions,
@@ -163,6 +165,7 @@ export class QueryBatchOperations {
                 deletedCount: 0,
                 success: true,
                 errors: [],
+                ...(options.previewCascade && matchCount > 0 ? await this._previewCascade(options.table, options.query) : {}),
                 executionTimeMs: Date.now() - startTime
             };
         }
@@ -212,6 +215,16 @@ export class QueryBatchOperations {
             errors,
             executionTimeMs: Date.now() - startTime
         };
+    }
+
+    /** The preview, or why there is none: it never fails the dry run it belongs to. */
+    private async _previewCascade(table: string, query: string): Promise<Pick<QueryDeleteResult, 'cascade' | 'cascadeError'>> {
+        try {
+            const expectedCount = await new AggregateQuery(this._instance).count({ table, query });
+            return { cascade: await new DeleteCascadePreview(this._instance).preview({ table, query, expectedCount }) };
+        } catch (err: unknown) {
+            return { cascadeError: err instanceof Error ? err.message : 'unknown error' };
+        }
     }
 
     /**

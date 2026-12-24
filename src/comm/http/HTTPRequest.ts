@@ -24,6 +24,9 @@ export interface HTTPRequest {
     /** Exclude payloads, query values and raw errors from request diagnostics. */
     sensitive?: boolean;
 
+    /** HTTP error statuses the caller expects and handles: logged at debug instead of error. They are thrown all the same. */
+    expectedStatuses?: readonly number[];
+
     /**
      * What permission this request needs, when the HTTP verb would get it wrong.
      *
