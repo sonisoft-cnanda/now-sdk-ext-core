@@ -45,6 +45,28 @@ and templates that hold the sys_id, and with `scripts` their scripts. It counts 
 too long is cancelled on the instance, and after three of those the search stops. **`partial` means that "none found"
 does not mean none**; `sources` says which tables were not counted and why, and `notSearched` what never is.
 
+## Versions of a customization
+
+```typescript
+const versions = new RecordVersionManager(instance);
+await versions.listVersions("sys_script", sysId);        // who, when, from which update set or upgrade
+await versions.compareVersion("sys_script", sysId, 2);   // fields and lines that changed since version 2
+const plan = await versions.planRevert("sys_script", sysId, 2);
+await versions.applyRevert(plan);
+```
+
+Version 1 is the newest. Without a version, `planRevert` goes back to the newest one that an upgrade or application
+installed. A plan only reads: it lists the changes, and in `drift` the fields that something changed without a version,
+which the revert would overwrite.
+
+`applyRevert` calls the platform's own "Revert to this version" in one script that refuses when the record got another
+version since the plan. It needs `execute` and `write`, is recorded for rollback, and is **captured in your current
+update set**: select the right one first. Success needs the new version and every changed value read back. A
+`RecordRevertError` has a `reason`; with `outcome_unknown` the record may have been changed, with any other nothing was.
+
+A form or list layout is made anew with each save, so a revert can give it another sys_id: use `result.record.sysId`.
+Field values in changes are raw and can hold secrets.
+
 ## What changed on a record
 
 ```typescript

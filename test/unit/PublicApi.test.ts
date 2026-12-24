@@ -206,6 +206,11 @@ function exportedNames(): string[] {
         for (const name of ['TableReader', 'CountRunner', 'checkedLimit', 'sinceClause', 'RollbackWorkerClient']) expect(names).not.toContain(name);
     });
 
+    it('exports record versions, the payload functions and the revert error', () => {
+        const names = exportedNames();
+        for (const name of ['RecordVersionManager', 'RevertPlan', 'RecordVersion', 'parseUpdatePayload', 'diffPayloads', 'lineDiff', 'RecordRevertError', 'isRecordRevertError']) expect(names).toContain(name);
+    });
+
     it('exports the knowledge lifecycle types and keeps the script helper internal', () => {
         const names = exportedNames();
         for (const name of ['KnowledgeManager', 'KnowledgeLifecycleAction', 'KnowledgeLifecycleResult', 'KnowledgeLifecyclePreview']) expect(names).toContain(name);

@@ -484,6 +484,9 @@ them back, fails and cancels scripts, runs a fix script, and deletes the `cmn_lo
 `test/integration/sn/recovery/RecordRecovery_IT.test.ts` and `DeleteImpact_IT.test.ts` use the same opt-in and guard. It deletes, restores and
 changes its own incidents, and deletes them.
 
+`test/integration/sn/updateset/RecordVersions_IT.test.ts` uses the same opt-in and guard. It changes and reverts its own
+script include and list layout, and removes them and their captures from the current update set.
+
 ### The guard
 
 `test/integration/sn/flow/authoring/guard.ts` decides whether a suite may run.
