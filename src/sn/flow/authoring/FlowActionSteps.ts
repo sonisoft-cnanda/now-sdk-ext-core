@@ -123,7 +123,7 @@ export async function resolveActionType(instance: ServiceNowInstance, nameOrSysI
             sysparm_display_value: "all",
             sysparm_fields: ACTION_TYPE_FIELDS,
             sysparm_exclude_reference_link: "true"
-        });
+        }, true);
     } catch (error) {
         if (isPolicyRefusal(error)) throw error;
         const failure: ResolvedActionType = {
@@ -262,7 +262,8 @@ export async function readActionDefinition(
         response = await new ProcessFlowRequest(instance).get<unknown>(
             "action/action_types/{action_type_sys_id}",
             { action_type_sys_id: actionTypeSysId },
-            { sysparm_transaction_scope: scope }
+            { sysparm_transaction_scope: scope },
+            true
         );
     } catch (error) {
         if (isPolicyRefusal(error)) throw error;

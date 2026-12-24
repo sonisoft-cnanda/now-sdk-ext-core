@@ -86,6 +86,17 @@ describe('TableAPIRequest', () => {
             expect(callArgs.path).toBe('/api/now/table/incident');
             expect(callArgs.query).toEqual({ sysparm_limit: 10 });
             expect(callArgs.method).toBe('get');
+            expect(callArgs.sensitive).toBeUndefined();
+        });
+
+        it('should copy a sensitive flag onto the request', async () => {
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.get.mockResolvedValue(mockSuccessResponse);
+
+            await tableAPI.get('sys_hub_flow', { sysparm_limit: 1 }, true);
+
+            const callArgs = mockRequestHandler.get.mock.calls[0][0] as any;
+            expect(callArgs.sensitive).toBe(true);
         });
 
         it('should pass query parameters', async () => {

@@ -1178,7 +1178,9 @@ export class ActionDesigner {
                     outputMap: options.inputs,
                     runOnThread: options.runOnThread ?? true,
                     tracingEnabled: options.tracingEnabled ?? false
-                }
+                },
+                undefined,
+                true
             );
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
@@ -1306,7 +1308,9 @@ export class ActionDesigner {
                 "action/action_types/{action_sys_id}",
                 { action_sys_id: sysId },
                 { sysparm_transaction_scope: scope },
-                definition
+                definition,
+                undefined,
+                true
             );
             returned = processFlowResult(response, sysId, scope);
         } catch (error) {
@@ -1446,7 +1450,7 @@ export class ActionDesigner {
         const sysId = vars["action_sys_id"];
         let response: IHttpResponse<unknown>;
         try {
-            response = await new ProcessFlowRequest(this._instance).get<unknown>(template, vars, { sysparm_transaction_scope: scope });
+            response = await new ProcessFlowRequest(this._instance).get<unknown>(template, vars, { sysparm_transaction_scope: scope }, true);
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
             throw new ActionDesignError("action_api_error", {

@@ -47,10 +47,11 @@ export class ProcessFlowRequest {
      * @param pathTemplate Path template relative to /api/now/processflow/ (e.g. "flow/{flow_sys_id}")
      * @param pathVars Variables to interpolate into the path template
      * @param query Optional query parameters
+     * @param sensitive When true, a failure logs only method and path, not the payload
      */
-    public async get<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>): Promise<IHttpResponse<T>> {
+    public async get<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, sensitive?: boolean): Promise<IHttpResponse<T>> {
         const uri = this._buildUri(pathTemplate, pathVars);
-        return this._doRequest<T>(uri, "get", query ?? null, null);
+        return this._doRequest<T>(uri, "get", query ?? null, null, undefined, sensitive);
     }
 
     /**
@@ -60,10 +61,11 @@ export class ProcessFlowRequest {
      * @param query Optional query parameters
      * @param body JSON body to send
      * @param requires Optional permission declaration for the gate; unset means the verb default (write)
+     * @param sensitive When true, a failure logs only method and path, not the payload
      */
-    public async post<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, body?: object, requires?: Requirement): Promise<IHttpResponse<T>> {
+    public async post<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, body?: object, requires?: Requirement, sensitive?: boolean): Promise<IHttpResponse<T>> {
         const uri = this._buildUri(pathTemplate, pathVars);
-        return this._doRequest<T>(uri, "post", query ?? null, body ?? null, requires);
+        return this._doRequest<T>(uri, "post", query ?? null, body ?? null, requires, sensitive);
     }
 
     /**
@@ -73,10 +75,11 @@ export class ProcessFlowRequest {
      * @param query Optional query parameters
      * @param body JSON body to send
      * @param requires Optional permission declaration for the gate; unset means the verb default (write)
+     * @param sensitive When true, a failure logs only method and path, not the payload
      */
-    public async put<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, body?: object, requires?: Requirement): Promise<IHttpResponse<T>> {
+    public async put<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, body?: object, requires?: Requirement, sensitive?: boolean): Promise<IHttpResponse<T>> {
         const uri = this._buildUri(pathTemplate, pathVars);
-        return this._doRequest<T>(uri, "put", query ?? null, body ?? null, requires);
+        return this._doRequest<T>(uri, "put", query ?? null, body ?? null, requires, sensitive);
     }
 
     /**
@@ -84,17 +87,21 @@ export class ProcessFlowRequest {
      * @param pathTemplate Path template relative to /api/now/processflow/
      * @param pathVars Variables to interpolate into the path template
      * @param query Optional query parameters
+     * @param sensitive When true, a failure logs only method and path, not the payload
      */
-    public async delete<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>): Promise<IHttpResponse<T>> {
+    public async delete<T>(pathTemplate: string, pathVars: Record<string, string>, query?: Record<string, string>, sensitive?: boolean): Promise<IHttpResponse<T>> {
         const uri = this._buildUri(pathTemplate, pathVars);
-        return this._doRequest<T>(uri, "delete", query ?? null, null);
+        return this._doRequest<T>(uri, "delete", query ?? null, null, undefined, sensitive);
     }
 
-    private _doRequest<T>(uri: string, httpMethod: string, query: Record<string, string> | null, bodyData: object | null, requires?: Requirement): Promise<IHttpResponse<T>> {
+    private _doRequest<T>(uri: string, httpMethod: string, query: Record<string, string> | null, bodyData: object | null, requires?: Requirement, sensitive?: boolean): Promise<IHttpResponse<T>> {
         const req: ServiceNowRequest = new ServiceNowRequest(this._snInstance as ServiceNowInstance);
         const request: HTTPRequest = { path: uri, method: httpMethod, headers: this._headers, query: query, body: null, json: bodyData };
         if (requires) {
             request.requires = requires;
+        }
+        if (sensitive) {
+            request.sensitive = true;
         }
         return req.executeRequest<T>(request);
     }

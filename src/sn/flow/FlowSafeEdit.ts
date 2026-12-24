@@ -398,8 +398,8 @@ export class FlowSafeEdit {
         const document = safeEditDocument(operation, flowSysId, lastUpdated);
         const label = `Flow safe edit ${operation}`;
         const response: IHttpResponse<unknown> = operation === "read"
-            ? await this._graphql.query<unknown>(document, {}, { label })
-            : await this._graphql.mutate<unknown>(document, {}, { label });
+            ? await this._graphql.query<unknown>(document, {}, { label, sensitive: true })
+            : await this._graphql.mutate<unknown>(document, {}, { label, sensitive: true });
         if (response && typeof response.status === "number" && (response.status < 200 || response.status > 299)) {
             throw new Error(`${label} returned HTTP ${response.status}`);
         }

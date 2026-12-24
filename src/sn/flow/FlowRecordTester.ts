@@ -521,7 +521,9 @@ export class FlowRecordTester {
                 "flow/{flow_sys_id}/test",
                 { flow_sys_id: flow.sysId },
                 { sysparm_transaction_scope: flow.scope },
-                body
+                body,
+                undefined,
+                true
             );
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;

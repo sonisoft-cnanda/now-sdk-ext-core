@@ -124,6 +124,10 @@ describe("FlowSafeEdit", () => {
             expect(readBack.requires).toBe(READ_ONLY);
             expect(upsert.requires).toBeUndefined();
             expect(del.requires).toBeUndefined();
+            expect(read.sensitive).toBe(true);
+            expect(upsert.sensitive).toBe(true);
+            expect(del.sensitive).toBe(true);
+            expect(readBack.sensitive).toBe(true);
         });
     });
 

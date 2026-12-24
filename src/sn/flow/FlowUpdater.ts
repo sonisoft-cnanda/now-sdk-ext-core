@@ -986,7 +986,7 @@ async function readRuntime(readers: RuntimeReaders, target: FlowUpdateTarget): P
             sysparm_display_value: "all",
             sysparm_fields: RUNTIME_RECORD_FIELDS,
             sysparm_exclude_reference_link: "true"
-        });
+        }, true);
     } catch (error) {
         if (isPolicyRefusal(error)) throw error;
         throw new FlowUpdateError("record_unreadable", { flowSysId, cause: error },
@@ -1182,7 +1182,7 @@ export class FlowUpdater {
                 sysparm_display_value: "all",
                 sysparm_fields: FLOW_RECORD_FIELDS,
                 sysparm_exclude_reference_link: "true"
-            });
+            }, true);
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
             const status = httpStatusFromRequestError(error);

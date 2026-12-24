@@ -162,6 +162,7 @@ describe('FlowRecordTester', () => {
             expect(testPost().path).toBe(`/api/now/processflow/flow/${FLOW_ID}/test`);
             expect(testPost().query).toEqual({ sysparm_transaction_scope: 'global' });
             expect(testPost().requires).toBeUndefined();
+            expect(testPost().sensitive).toBe(true);
             expect(body().outputMap).toEqual({ current: RECORD_ID, table_name: 'incident' });
             expect(result.trigger).toEqual({ type: 'record_create', table: 'incident' });
             expect(result.recordSysId).toBe(RECORD_ID);
@@ -169,6 +170,9 @@ describe('FlowRecordTester', () => {
             const recordRead = handler.get.mock.calls.find(call => call[0].path === '/api/now/table/incident')?.[0];
             expect(recordRead?.query).toMatchObject({ sysparm_query: `sys_id=${RECORD_ID}`, sysparm_limit: '1', sysparm_fields: 'sys_id' });
             expect(recordRead?.requires).toBe(READ_ONLY);
+            expect(recordRead?.sensitive).toBe(true);
+            expect(handler.get.mock.calls.find(call => call[0].path === '/api/now/table/sys_hub_flow')?.[0].sensitive).toBe(true);
+            expect(handler.get.mock.calls.find(call => call[0].path === `/api/now/processflow/flow/${FLOW_ID}`)?.[0].sensitive).toBe(true);
         });
 
         it('default full payload spreads the definition, repeats it under flow, and sends tracingEnabled false', async () => {
@@ -202,6 +206,7 @@ describe('FlowRecordTester', () => {
             });
             const contextRead = handler.get.mock.calls.find(call => call[0].path.startsWith('/api/now/table/sys_flow_context/'))?.[0];
             expect(contextRead?.requires).toBe(READ_ONLY);
+            expect(contextRead?.sensitive).toBe(true);
             expect(result.outputs).toBeUndefined();
         });
 
@@ -421,6 +426,15 @@ describe('FlowRecordTester', () => {
             expect(result.errorMessage).toMatch(/the run may have started, check sys_flow_context before retrying$/);
             expect(handler.post).toHaveBeenCalledTimes(1);
         });
+
+        it('a sensitive HTTP failure still recovers the status and does not retry', async () => {
+            handler.post.mockRejectedValue(new Error('Sensitive request failed with status 500; no payload diagnostics retained'));
+            const result = await tester.testFlowWithRecord({ flowId: FLOW_ID, recordSysId: RECORD_ID });
+            expect(result).toMatchObject({ success: false, dispatched: true });
+            expect(result.errorMessage).toMatch(/status 500/);
+            expect(result.errorMessage).not.toMatch(/the run may have started/);
+            expect(handler.post).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe('testSubflow', () => {
@@ -440,6 +454,7 @@ describe('FlowRecordTester', () => {
             const result = await tester.testSubflow({ flowId: SUBFLOW_ID, inputs: { count: 3 } });
             expect(handler.post).toHaveBeenCalledTimes(1);
             expect(testPost().path).toBe(`/api/now/processflow/flow/${SUBFLOW_ID}/test`);
+            expect(testPost().sensitive).toBe(true);
             expect(body().outputMap).toEqual({ count: 3 });
             expect(body().flow).toEqual(subflowDefinition());
             expect(result).toMatchObject({ success: true, inputs: { count: 3 }, status: 'completed', passed: true });
@@ -474,6 +489,8 @@ describe('FlowRecordTester', () => {
             expect(result.outputs).toEqual({ total: { value: '3', displayValue: '3' } });
             const read = handler.get.mock.calls.find(call => call[0].path === '/api/now/table/sys_flow_runtime_value')?.[0];
             expect(read?.query).toMatchObject({ sysparm_query: `context=${CONTEXT_ID}^type=output`, sysparm_fields: 'context,type,value' });
+            expect(read?.sensitive).toBe(true);
+            expect(read?.requires).toBe(READ_ONLY);
         });
 
         it('prefers outputs on the context row and rejects runtime rows of another context', async () => {

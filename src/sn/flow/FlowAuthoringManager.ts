@@ -337,7 +337,9 @@ export class FlowAuthoringManager {
                 "flow",
                 {},
                 { param_only_properties: "true", sysparm_transaction_scope: body.scope },
-                body
+                body,
+                undefined,
+                true
             );
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
@@ -438,7 +440,7 @@ export class FlowAuthoringManager {
         let deleteFailure: string | undefined;
         let httpStatus: number | undefined;
         try {
-            await new TableAPIRequest(this._instance).delete<unknown>(FLOW_TABLE, flowSysId);
+            await new TableAPIRequest(this._instance).delete<unknown>(FLOW_TABLE, flowSysId, true);
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
             httpStatus = httpStatusFromRequestError(error);
@@ -496,8 +498,8 @@ export class FlowAuthoringManager {
      * anything is sent; this method does not acquire or release it.
      *
      * Sends exactly one `POST /api/now/graphql` with the document from `buildFlowPatchDocument`
-     * (`options.style`, default `create`) through `GraphQLRequest.mutate`, and never retries it.
-     * The GraphQL floor rule requires write.
+     * (`options.style`, default `create`) through `GraphQLRequest.mutate`, marked sensitive so a
+     * failure does not log the patch, and never retries it. The GraphQL floor rule requires write.
      *
      * Outcomes:
      * - `saved`: no GraphQL errors and a `flow` result. `inserted` lists the `sysId` /
@@ -523,7 +525,7 @@ export class FlowAuthoringManager {
 
         let body: unknown;
         try {
-            const response = await new GraphQLRequest(this._instance).mutate<unknown>(document, undefined, { label });
+            const response = await new GraphQLRequest(this._instance).mutate<unknown>(document, undefined, { label, sensitive: true });
             body = response?.bodyObject ?? response?.data;
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
@@ -609,7 +611,8 @@ export class FlowAuthoringManager {
             response = await new ProcessFlowRequest(this._instance).get<unknown>(
                 "flow/{flow_sys_id}",
                 { flow_sys_id: flowSysId },
-                { sysparm_transaction_scope: scope }
+                { sysparm_transaction_scope: scope },
+                true
             );
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
@@ -817,7 +820,7 @@ export class FlowAuthoringManager {
             sysparm_limit: String(limit),
             sysparm_display_value: "false",
             sysparm_exclude_reference_link: "true"
-        });
+        }, true);
         const rows = asRecord(response?.bodyObject)?.["result"] ?? asRecord(response?.data)?.["result"];
         if (!response || response.status !== 200 || !Array.isArray(rows) || rows.length > limit) {
             throw new Error(`Unexpected Table API reply reading ${table} (status ${response?.status ?? "unknown"}).`);
@@ -1168,7 +1171,8 @@ export class FlowAuthoringManager {
                 { flow_sys_id: flowSysId },
                 { sysparm_transaction_scope: scope },
                 { flow_catalog_model: catalogItemSysId, includeMultiRowVariableSets: true, selectedVariables: "" },
-                READ_ONLY
+                READ_ONLY,
+                true
             );
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
@@ -1255,7 +1259,7 @@ export class FlowAuthoringManager {
                 sysparm_display_value: displayValue,
                 sysparm_fields: fields,
                 sysparm_exclude_reference_link: "true"
-            });
+            }, true);
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
             throw new Error(`Reading ${table} failed: ${summarizeRequestError(error)}`);
@@ -1286,6 +1290,7 @@ export class FlowAuthoringManager {
                 method: "GET",
                 headers: { Accept: "application/json" },
                 body: null,
+                sensitive: true,
                 query: { draft: "false", recordClassName: TRIGGER_TEMPLATE_TABLE }
             });
         } catch (error) {

@@ -522,7 +522,7 @@ export async function resolveSubflow(
             sysparm_display_value: "all",
             sysparm_fields: SUBFLOW_FIELDS,
             sysparm_exclude_reference_link: "true"
-        });
+        }, true);
     } catch (error) {
         if (isPolicyRefusal(error)) throw error;
         throw new Error(`Reading subflow ${requested} failed: ${summarizeRequestError(error)}`);
