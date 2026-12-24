@@ -1090,6 +1090,43 @@ System: end
         });
     });
 
+    describe('executeScript - session renewed between the CSRF token and the script', () => {
+        const page = (data: string) => ({ data, status: 200, statusText: 'OK', headers: {}, config: {} } as IHttpResponse<string>);
+        const ran = page('<HTML><BODY><PRE>*** Script: ok</PRE></BODY></HTML>');
+        let session: object;
+        beforeEach(() => {
+            session = {};
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            jest.spyOn(mockAuthHandler, 'getSession').mockImplementation(() => session as never);
+            mockRequestHandler.get.mockImplementation((async (request: { path: string }) => request.path === '/sys.scripts.do' ? csrfResponse() : mockScopeResponse('global')) as never);
+        });
+
+        it('sends the script once more with a new token', async () => {
+            mockRequestHandler.post.mockImplementationOnce(async () => { session = {}; return page('not authorized'); }).mockResolvedValueOnce(ran);
+            expect((await executor.executeScript('gs.print("ok")')).consoleResult.join()).toContain('ok');
+            expect(mockRequestHandler.post).toHaveBeenCalledTimes(2);
+            expect(mockRequestHandler.get.mock.calls.filter(([request]) => (request as { path: string }).path === '/sys.scripts.do')).toHaveLength(2);
+        });
+        it('does not send it again when the token read was what logged in', async () => {
+            mockRequestHandler.get.mockImplementation((async (request: { path: string }) => {
+                if (request.path === '/sys.scripts.do') { session = {}; return csrfResponse(); }
+                return mockScopeResponse('global');
+            }) as never);
+            mockRequestHandler.post.mockResolvedValue(page('not authorized'));
+            await expect(executor.executeScript('gs.print("ok")')).rejects.toThrow('not authorized');
+            expect(mockRequestHandler.post).toHaveBeenCalledTimes(1);
+        });
+        it('only once, and not at all when the session is the same', async () => {
+            mockRequestHandler.post.mockImplementation(async () => { session = {}; return page('not authorized'); });
+            await expect(executor.executeScript('gs.print("ok")')).rejects.toThrow('not authorized');
+            expect(mockRequestHandler.post).toHaveBeenCalledTimes(2);
+            mockRequestHandler.post.mockReset();
+            mockRequestHandler.post.mockResolvedValue(page('not authorized'));
+            await expect(executor.executeScript('gs.print("ok")')).rejects.toThrow('not authorized');
+            expect(mockRequestHandler.post).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('executeScriptAuto - fallback only for global', () => {
         it('should not move a scoped script to sys_trigger when the instance answers "not authorized"', async () => {
             mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);

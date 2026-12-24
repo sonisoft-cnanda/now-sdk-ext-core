@@ -85,9 +85,11 @@ export class BackgroundScriptExecutor {
 
         const scriptRequirement = this.assertScriptPermitted(script);
 
+        for (let attempt = 1; ; attempt++) {
         try {
-
            const gck:string =  await this.getBackgroundScriptCSRFToken();
+           // After the read: the read itself can log in or renew, and the token belongs to the session it ended up in.
+           const session = this._currentSession();
            if (isNil(gck)) {
                throw new Error(
                    "Failed to obtain CSRF token from the ServiceNow instance. " +
@@ -128,6 +130,9 @@ export class BackgroundScriptExecutor {
                     // The instance's refusal arrives as HTTP 200 with this bare body.
                     // Parsed, it would look like a script that ran and printed nothing.
                     if (typeof bodyXml === "string" && bodyXml.trim().toLowerCase() === "not authorized") {
+                        // The CSRF token belongs to the session it was read in. If the session was renewed since then, the
+                        // instance refused a stale token and ran nothing, so sending the script once more is safe.
+                        if (attempt === 1 && this._currentSession() !== session) continue;
                         throw new Error(
                             `The instance answered "not authorized" and did not run the script (scope '${scope}'). ` +
                             `Scripts - Background refuses scopes it cannot run in, and users without the rights to use it.`
@@ -151,6 +156,12 @@ export class BackgroundScriptExecutor {
             const err:Error = error as Error;
             throw new Error(`Error executing script: ${err.message}`, { cause: error });
         }
+        }
+    }
+
+    /** The user session scripts are sent in; it is replaced when the login is renewed. */
+    private _currentSession(): unknown {
+        return this.snRequest.auth?.getSession?.();
     }
 
     public parseScriptResult(responseXML: string) : BackgroundScriptExecutionResult {

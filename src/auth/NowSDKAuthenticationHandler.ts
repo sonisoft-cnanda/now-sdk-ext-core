@@ -10,6 +10,9 @@ import { invalidateGrant, isClientGrant } from './NativeCredentials';
 import { SessionAuthError } from './SessionAuthError';
 import { elevateSession, RoleElevationError } from './SessionElevation';
 
+/** Ask the provider for a newer token this long before the current one expires. */
+const RENEW_BEFORE_SECONDS = 15 * 60;
+
 export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
     private _requestHandler: IRequestHandler;
     private _isLoggedIn = false;
@@ -50,7 +53,7 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
         if (this._pending !== undefined) return this._pending;
         const credentials = this._credentials;
         const due = credentials?.type === 'oauth' &&
-            credentials.expires_at - Date.now() / 1000 <= 15 * 60;
+            credentials.expires_at - Date.now() / 1000 <= RENEW_BEFORE_SECONDS;
         if (!force && this._isLoggedIn && !due) return;
         if (this._pinned && this._session) {
             if (!force && credentials?.type === 'oauth' && credentials.expires_at > Date.now() / 1000) {
@@ -58,13 +61,18 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
             }
             throw new SessionAuthError('NEX_SESSION_EXPIRED', 'A stateful session expired. Restart the workflow at a safe boundary; it was not replayed.');
         }
-        const pending = this.login();
+        const pending = this.login(!force && this._isLoggedIn);
         this._pending = pending;
         try { return await pending; }
         finally { if (this._pending === pending) this._pending = undefined; }
     }
 
-    private async login(): Promise<void> {
+    /**
+     * @param renewing The session works and its token is only close to expiry. Providers return that token until it
+     *                 expires; logging in again with it would start a new server session for every request, and lose
+     *                 what is tied to the current one: CSRF tokens, the current update set, a running transaction.
+     */
+    private async login(renewing: boolean): Promise<void> {
         try {
             const provider = this._instance.credentialProvider;
             const credentials = sessionCredentials(provider
@@ -83,6 +91,11 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
             const previous = this._credentials ?? this._instance.credential as SessionCredentials | undefined;
             if (previous && isClientGrant(previous) !== isClientGrant(credentials)) {
                 throw new SessionAuthError('NEX_AUTH_INVALID', 'Authentication mode changed. Create a new connection explicitly.');
+            }
+            if (renewing && credentials.type === 'oauth' && this._credentials?.type === 'oauth' &&
+                credentials.access_token === this._credentials.access_token) {
+                this._credentials = credentials;
+                return;
             }
             if (isClientGrant(credentials)) {
                 if (this._instance.elevatedRoles?.length || !origin.startsWith('https://') ||
