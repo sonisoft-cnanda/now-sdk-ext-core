@@ -212,6 +212,11 @@ function exportedNames(): string[] {
         for (const name of ['CicdClient', 'CicdError', 'CicdFollowOptions']) expect(names).not.toContain(name);
     });
 
+    it('exports the update set comparison and the recapture types', () => {
+        const names = exportedNames();
+        for (const name of ['UpdateSetComparison', 'UpdateSetComparisonReport', 'SetComparison', 'RecaptureResult']) expect(names).toContain(name);
+    });
+
     it('exports the upgrade review', () => {
         const names = exportedNames();
         for (const name of ['SkippedUpdateReview', 'SkippedFinding', 'SkippedUpdateError', 'isSkippedUpdateError', 'CustomizationInventory', 'CustomizationInventoryReport', 'compareCustomizations']) expect(names).toContain(name);

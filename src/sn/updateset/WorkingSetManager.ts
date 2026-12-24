@@ -4,9 +4,10 @@ import type { ServiceNowRequest } from '../../comm/http/ServiceNowRequest';
 import { BackgroundScriptExecutor } from '../BackgroundScriptExecutor';
 import type { ServiceNowInstance } from '../ServiceNowInstance';
 import { MetadataReader, type MetadataRow } from '../metadata/internal/MetadataReader';
-import type { CompleteUpdateSetOptions, CreateScopedUpdateSetOptions, MoveCaptureOptions, MoveCaptureResult,
-    UpdateSetSummary, UseUpdateSetOptions, UseUpdateSetResult, WorkingSet, RestoreWorkingSetResult } from './WorkingSetModels';
+import type { CompleteUpdateSetOptions, CreateScopedUpdateSetOptions, MoveCaptureOptions, MoveCaptureResult, RecaptureOptions, RecaptureResult,
+    UpdateSetSummary, UseUpdateSetOptions, UseUpdateSetResult, WorkingSet, WorkingSetErrorCode, RestoreWorkingSetResult } from './WorkingSetModels';
 import { WorkingSetError } from './WorkingSetModels';
+import { diffPayloads, parseUpdatePayload, type PayloadRecord } from './UpdatePayload';
 
 const ID = /^[a-f0-9]{32}$/;
 const MARKER = 'NEX_WORKING_SET_RESULT=';
@@ -183,6 +184,47 @@ export class WorkingSetManager {
             throw new WorkingSetError('capture_count_mismatch', { updateSet: sysId, state: completed.state, expected: rows.length, actual: final.length });
         }
         return completed;
+    }
+
+    /**
+     * Have the platform capture a record anew, in full, into the user's current update set, and prove that the capture
+     * holds what the record holds. For a record whose capture is missing, old or partial, for example after an XML import.
+     * Unlike {@link moveCapture} it takes no capture from another set. Needs `execute` and `write`.
+     */
+    public async recaptureRecord(options: RecaptureOptions): Promise<RecaptureResult> {
+        const { table, sysId, updateSet } = options ?? {} as RecaptureOptions;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table ?? '') || ![sysId, updateSet].every(id => ID.test(id ?? ''))) throw new WorkingSetError('invalid_input');
+        const set = await this.getUpdateSet(updateSet);
+        if (set.state !== 'in progress') throw new WorkingSetError('update_set_closed', { updateSet, state: set.state });
+        if (set.isDefault) throw new WorkingSetError('default_update_set', { updateSet });
+        const result = await this.script(`
+            if (String(gs.getPreference('sys_update_set') || '') !== P.updateSet) { out({ problem: 'working_set_mismatch' }); return; }
+            var record = new GlideRecord(P.table);
+            if (!record.isValid() || !record.get(P.sysId)) { out({ problem: 'record_not_found' }); return; }
+            var name = String(record.getValue('sys_update_name') || '');
+            if (!name) { out({ problem: 'record_not_captured' }); return; }
+            new GlideUpdateManager2().saveRecord(record);
+            out({ name: name, snapshot: String(GlideStringUtil.base64Encode(String(new GlideRecordXMLSerializer().serialize(record)))) });`, { table, sysId, updateSet });
+        if (typeof result.problem === 'string') throw new WorkingSetError(result.problem as WorkingSetErrorCode, { updateSet });
+        const name = typeof result.name === 'string' ? result.name : '';
+        // The script's word is not the proof: the stored capture is read back and compared with the record.
+        if (!/^[^^]+$/.test(name)) throw new WorkingSetError('script_result_unavailable');
+        const rows = await this._reader.rows('sys_update_xml', `update_set=${updateSet}^name=${name}`, 'sys_id,name,update_set,action,payload');
+        if (rows.length !== 1 || rows[0].name !== name || rows[0].update_set !== updateSet || rows[0].action !== 'INSERT_OR_UPDATE') throw new WorkingSetError('capture_not_written', { updateSet, actual: rows.length });
+        const capture = rows[0].sys_id;
+        let stored: PayloadRecord | undefined, live: PayloadRecord | undefined;
+        try {
+            const xml = Buffer.from(typeof result.snapshot === 'string' ? result.snapshot : '', 'base64').toString('utf8').replace(/^\s*<\?xml[^>]*\?>/, '');
+            const own = (record: PayloadRecord): boolean => record.table === table && record.sysId === sysId;
+            stored = parseUpdatePayload(rows[0].payload).find(own);
+            live = parseUpdatePayload(`<record_update>${xml.replace(/^\s*<([A-Za-z0-9_]+)[^>]*>/, '<$1 action="INSERT_OR_UPDATE">')}</record_update>`).find(own);
+        } catch {
+            throw new WorkingSetError('capture_mismatch', { capture, updateSet });
+        }
+        if (!stored || !live) throw new WorkingSetError('capture_mismatch', { capture, updateSet });
+        const fields = diffPayloads([live], [stored]).flatMap(change => change.fields.map(field => field.field));
+        if (fields.length) throw new WorkingSetError('capture_mismatch', { capture, updateSet, fields });
+        return { capture, name, updateSet: set, fields: Object.keys(stored.fields).length };
     }
 
     private async user(): Promise<string> {

@@ -56,11 +56,29 @@ export interface CompleteUpdateSetOptions {
     expectedCaptures: number;
 }
 
+export interface RecaptureOptions {
+    /** The record's own class. */
+    table: string;
+    sysId: string;
+    /** The set to capture into: it must be the user's current one, In progress, and not a Default. */
+    updateSet: string;
+}
+export interface RecaptureResult {
+    /** `sys_update_xml` sys_id. */
+    capture: string;
+    /** Update name of the record. */
+    name: string;
+    updateSet: UpdateSetSummary;
+    /** Fields that were compared with the record. */
+    fields: number;
+}
+
 export type WorkingSetErrorCode = 'invalid_input' | 'evidence_unavailable' | 'update_set_not_found' | 'update_set_exists' |
     'application_not_found' | 'create_not_applied' | 'application_not_applied' | 'update_set_closed' | 'default_update_set' |
     'working_set_not_applied' | 'no_single_default' | 'capture_not_in_source' | 'scope_mismatch' | 'duplicate_capture' |
     'newer_capture_exists' | 'move_not_applied' | 'capture_count_mismatch' | 'mixed_scope_capture' | 'update_set_in_use' |
-    'complete_not_applied' | 'script_result_unavailable';
+    'complete_not_applied' | 'script_result_unavailable' | 'working_set_mismatch' | 'record_not_found' | 'record_not_captured' |
+    'capture_not_written' | 'capture_mismatch';
 
 /** Identifiers and counts that explain a refusal; never names, descriptions or payloads. */
 export interface WorkingSetErrorDetail {
@@ -72,6 +90,8 @@ export interface WorkingSetErrorDetail {
     expected?: number;
     actual?: number;
     status?: number;
+    /** Fields whose captured value is not the record's. */
+    fields?: string[];
     /** The working set before a change that did not read back: pass it to restoreWorkingSet. */
     previous?: WorkingSet;
 }

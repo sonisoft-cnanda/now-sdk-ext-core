@@ -154,6 +154,7 @@ export * from './sn/updateset/RecordVersionModels.js';
 export * from './sn/updateset/RetrievedUpdateSetManager.js';
 export * from './sn/updateset/RetrievedUpdateSetModels.js';
 export * from './sn/updateset/UpdatePayload.js';
+export * from './sn/updateset/UpdateSetComparison.js';
 export * from './sn/updateset/UpdateSetExporter.js';
 export * from './sn/updateset/UpdateSetExportModels.js';
 export * from './sn/updateset/UpdateSetManager.js';

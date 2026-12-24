@@ -272,3 +272,46 @@ describe('WorkingSetManager', () => {
         });
     });
 });
+
+describe('recaptureRecord', () => {
+    const RECORD = 'c'.repeat(32), NAME = `sys_script_${RECORD}`;
+    const body = (value: string) => `<active>true</active><script>${value}</script><sys_id>${RECORD}</sys_id>`;
+    const options = { table: 'sys_script', sysId: RECORD, updateSet: SET };
+    let answer: Record<string, unknown>;
+    const capture = (value: string, extra: Row = {}): Row => ({ sys_id: XML, name: NAME, update_set: SET, action: 'INSERT_OR_UPDATE', payload: `<?xml version="1.0"?><record_update table="sys_script"><sys_script action="INSERT_OR_UPDATE">${body(value)}</sys_script><sys_x action="delete_multiple" query="a=b"/></record_update>`, ...extra });
+    beforeEach(() => {
+        answer = { name: NAME, snapshot: Buffer.from(`<?xml version="1.0"?><sys_script>${body('a &lt; b')}</sys_script>`).toString('base64') };
+        db.sys_update_xml = [capture('<![CDATA[a < b]]>')];
+        script.mockImplementation((async () => ({ scriptResults: [{ line: `NEX_WORKING_SET_RESULT=${JSON.stringify(answer)}` }] })) as never);
+    });
+    it('has the platform write the capture and compares it with the record', async () => {
+        expect(await manager.recaptureRecord(options)).toMatchObject({ capture: XML, name: NAME, updateSet: { sysId: SET }, fields: 3 });
+        const sent = script.mock.calls[0][0];
+        expect(sent).toContain('new GlideUpdateManager2().saveRecord(record)');
+        expect(sent.indexOf("gs.getPreference('sys_update_set')")).toBeLessThan(sent.indexOf('saveRecord'));
+        expect(() => new Function(sent)).not.toThrow();
+    });
+    it.each(['working_set_mismatch', 'record_not_found', 'record_not_captured'])('passes the refusal %s on', async problem => {
+        answer = { problem };
+        await expect(manager.recaptureRecord(options)).rejects.toMatchObject({ code: problem });
+    });
+    it('names the fields of a capture that is not the record', async () => {
+        db.sys_update_xml = [capture('old')];
+        await expect(manager.recaptureRecord(options)).rejects.toMatchObject({ code: 'capture_mismatch', detail: { capture: XML, fields: ['script'] } });
+        db.sys_update_xml = [capture('x', { payload: '<broken' })];
+        await expect(manager.recaptureRecord(options)).rejects.toMatchObject({ code: 'capture_mismatch' });
+        answer = { ...answer, snapshot: '' };
+        db.sys_update_xml = [capture('a &lt; b')];
+        await expect(manager.recaptureRecord(options)).rejects.toMatchObject({ code: 'capture_mismatch' });
+    });
+    it('needs exactly one capture in the set', async () => {
+        db.sys_update_xml = [];
+        await expect(manager.recaptureRecord(options)).rejects.toMatchObject({ code: 'capture_not_written' });
+        db.sys_update_xml = [capture('a &lt; b', { action: 'DELETE' })];
+        await expect(manager.recaptureRecord(options)).rejects.toMatchObject({ code: 'capture_not_written' });
+    });
+    it.each([[{ updateSet: DEFAULT }, 'default_update_set'], [{ updateSet: CLOSED }, 'update_set_closed'], [{ sysId: 'x' }, 'invalid_input'], [{ table: 'a^b' }, 'invalid_input']])('refuses %j before the script', async (extra, code) => {
+        await expect(manager.recaptureRecord({ ...options, ...extra })).rejects.toMatchObject({ code });
+        expect(script).not.toHaveBeenCalled();
+    });
+});
