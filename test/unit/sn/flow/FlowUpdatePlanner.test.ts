@@ -344,6 +344,23 @@ describe('FlowChange.sensitive', () => {
         expect(plan.changes).toEqual([{ component: 'action', order: 1, type: 'Log', input: 'log_message', before: 'saved-value-1', after: 'new-value-2', sensitive: true }]);
     });
 
+    it.each([
+        ['saved side', 'name=Bob^user_password=saved-value-9', { name: 'Bob' }, true],
+        ['new side', 'name=Bob', { name: 'Bob', user_password: 'new-value-9' }, true],
+        ['new side, encoded', 'name=Bob', 'name=Al^user_password=new-value-9', true],
+        ['only a pill', 'name=Bob', { name: 'Al', user_password: '{{Created_1.current.number}}' }, false],
+        ['no credential field', 'name=Bob', { name: 'Al' }, false]
+    ])('a template_value field map with a credential field is sensitive: %s', async (_case, saved, next, expected) => {
+        const definition = definitionA();
+        const field = savedInput(definition, 0, 'log_message');
+        field['parameter'] = { ...(field['parameter'] as object), type: 'template_value', type_label: 'Template Value' };
+        field['value'] = saved;
+        const { changes } = await planFlowUpdate(definition, { actions: [{ order: 1, inputs: { log_message: next } }] });
+        expect(changes).toHaveLength(1);
+        expect(changes[0].sensitive === true).toBe(expected);
+        expect(JSON.stringify(maskSensitiveChanges(changes))).not.toMatch(/(saved|new)-value-9/);
+    });
+
     it('an ordinary input is not sensitive', async () => {
         const plan = await planFlowUpdate(definitionA(), { actions: [{ order: 1, inputs: { log_level: 'warn' } }] });
         expect(plan.changes).toHaveLength(1);

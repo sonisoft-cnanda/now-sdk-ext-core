@@ -46,6 +46,19 @@ export function isSensitiveFlowField(name: string, ...fields: unknown[]): boolea
 }
 
 /**
+ * Whether a field map holds a value under a credential-like field name: an encoded `template_value`
+ * (`user_password=...^short_description=...`, as Create Record and Update Record save it) or the object a
+ * manifest writes for one. The input's own name and type (`values`, `template_value`) do not show it. Pure.
+ */
+export function holdsCredentialField(value: unknown): boolean {
+    if (typeof value === "string") {
+        return [...value.matchAll(TEMPLATE_FIELD)].some(([, , column, item]) => isSecretKey(column) && holdsValue(item));
+    }
+    return isRecord(value) && Object.entries(value).some(([key, item]) =>
+        (isSecretKey(key) && holdsValue(item)) || (key === "value" && holdsCredentialField(item)));
+}
+
+/**
  * The names in `outputs` whose value may be a credential, by the declared output variables of the
  * definition that ran. An output the definition does not declare is sensitive. Pure.
  */
