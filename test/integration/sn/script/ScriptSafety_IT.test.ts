@@ -49,6 +49,11 @@ type Row = Record<string, string>;
         expect(other?.rollback_context ?? '').toBe('');
     }, 120000);
 
+    it('returns the output as plain lines', async () => {
+        const { output } = await executor.executeScript(`gs.print('one'); gs.print('two <b>&"q" &lt;'); gs.info('three\\nfour'); gs.print('  indented');`);
+        expect(output.map(line => line.replace(/^\*\*\* Script: /, ''))).toEqual(['one', 'two <b>&"q" &lt;', 'three', 'four', '  indented']);
+    }, 60000);
+
     it('reports a script that throws and one that does not compile', async () => {
         const thrown = await executor.executeScript('nexNotDefined();');
         const broken = await executor.executeScript('var a = ;');

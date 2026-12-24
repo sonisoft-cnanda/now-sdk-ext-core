@@ -16,7 +16,8 @@ const result = await executor.executeScript(script, "global", instance, { record
 | `timeoutMs`, `signal` | Stop waiting, and cancel the script on the instance |
 | `cancelWaitMs` | After a cancel, how long to wait for proof that the script ended (default 15000) |
 
-The result also has `executionHistoryId` (the `sys_script_execution_history` row), `rollbackRequested`,
+`result.output` is the output as plain text, one entry per line. (`consoleResult` and `scriptResults` hold the page's own
+text: a whole run joined by `<BR/>`, with HTML entities.) The result also has `executionHistoryId` (the `sys_script_execution_history` row), `rollbackRequested`,
 `platformError` (the platform's own error line when the script failed or did not compile; **it does not throw**) and
 `cancelledByPlatform`.
 

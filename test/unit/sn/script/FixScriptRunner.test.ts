@@ -15,7 +15,7 @@ const rows = (...result: object[]) => get.mockResolvedValue({ status: 200, bodyO
 beforeEach(() => {
     get = jest.spyOn(TableAPIRequest.prototype, 'get');
     execute = jest.spyOn(BackgroundScriptExecutor.prototype, 'executeScript')
-        .mockResolvedValue({ consoleResult: ['1'], executionHistoryId: RUN, platformError: null, cancelledByPlatform: false } as never);
+        .mockResolvedValue({ output: ['1'], executionHistoryId: RUN, platformError: null, cancelledByPlatform: false } as never);
     rows(row());
 });
 afterEach(() => jest.restoreAllMocks());

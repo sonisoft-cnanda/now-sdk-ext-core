@@ -63,12 +63,13 @@ export class MarkerScriptRunner {
 
     /** Find and parse the last marker line of an executor result. Pure. */
     public static extract<T>(result: BackgroundScriptExecutionResult, marker: string): { status: MarkerScriptStatus; envelope?: T } {
-        for (const lines of [(result.scriptResults ?? []).map(entry => entry.line), result.consoleResult ?? []]) {
+        for (const lines of [result.output ?? [], (result.scriptResults ?? []).map(entry => entry.line), result.consoleResult ?? []]) {
             const line = lines.filter(text => typeof text === "string" && text.includes(marker)).pop();
             if (line === undefined) continue;
             try {
                 // The first occurrence starts the line's JSON; a later one can only be inside a printed value.
-                return { status: "ok", envelope: JSON.parse(decodeScriptOutput(line.slice(line.indexOf(marker) + marker.length))) as T };
+                const json = line.slice(line.indexOf(marker) + marker.length);
+                return { status: "ok", envelope: JSON.parse(lines === result.output ? json : decodeScriptOutput(json)) as T };
             } catch {
                 return { status: "malformed_json" };
             }
