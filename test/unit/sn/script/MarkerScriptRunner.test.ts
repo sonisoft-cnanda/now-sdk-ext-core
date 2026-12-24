@@ -50,7 +50,7 @@ describe('MarkerScriptRunner.run', () => {
     it('runs in global by default and returns the envelope', async () => {
         const result = await new MarkerScriptRunner(instance).run<{ n: number }>({ script, marker: M });
         expect(result).toMatchObject({ status: 'ok', envelope: { n: 1 } });
-        expect(execute).toHaveBeenCalledWith(script, 'global', instance);
+        expect(execute).toHaveBeenCalledWith(script, 'global', instance, {});
     });
     it('refuses a declared write before sending; without the declaration it runs', async () => {
         installPolicy([denyLayer('test', ['write'])]);
