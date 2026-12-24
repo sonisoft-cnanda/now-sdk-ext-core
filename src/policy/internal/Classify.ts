@@ -243,6 +243,12 @@ const FLOOR: readonly FloorRule[] = [
         verbs: ["write"],
         matches: (p) => appClientRoute("(?:plugin/+(?:activate|repair|rollback)|loadDemoData|sync_apps)")(p),
     },
+    {
+        why: "update set retrieve, preview or commit (CICD API)",
+        verbs: ["write"],
+        methods: NOT_GET,
+        matches: (p) => pathMatches(/\/api\/+sn_cicd\/+(?:v\d+\/+)?update_set(?=[/;?#]|$)/i)(p),
+    },
     // Scheduled jobs: sys_trigger, sysauto and every table under it. Persisting or
     // changing one outlives the request that made it, so any non-GET is a write whatever
     // a caller declares. Reading them changes nothing: InstanceHealth reads sys_trigger

@@ -487,6 +487,10 @@ changes its own incidents, and deletes them.
 `test/integration/sn/updateset/RecordVersions_IT.test.ts` uses the same opt-in and guard. It changes and reverts its own
 script include and list layout, and removes them and their captures from the current update set.
 
+`test/integration/sn/updateset/UpdateSetPromotion_IT.test.ts` uses the same opt-in and guard. It loads, previews and
+commits its own small sets on one instance and removes what they made. Retrieving from a source needs a second instance
+and is not covered.
+
 ### The guard
 
 `test/integration/sn/flow/authoring/guard.ts` decides whether a suite may run.
