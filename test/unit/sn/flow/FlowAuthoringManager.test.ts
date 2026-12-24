@@ -153,6 +153,7 @@ describe('FlowAuthoringManager', () => {
             expect(request.json).toEqual(manager.buildFlowProperties({ name: FLOW_NAME, scope: 'global' }));
             expect((request.json as Record<string, unknown>).scope).toBe('global');
             expect(request.requires).toBeUndefined();
+            expect(request.sensitive).toBe(true);
         });
 
         it('extracts_id_from_result_data', async () => {
@@ -178,6 +179,13 @@ describe('FlowAuthoringManager', () => {
             expect(handler.get).not.toHaveBeenCalled();
         });
 
+        it('http_400_from_a_sensitive_failure_is_rejected', async () => {
+            handler.post.mockRejectedValue(new Error('Sensitive request failed with status 400; no payload diagnostics retained'));
+            const result = await manager.createFlowDraft({ name: FLOW_NAME, scope: 'global' });
+            expect(result).toMatchObject({ success: false, outcome: 'rejected', httpStatus: 400 });
+            expect(handler.get).not.toHaveBeenCalled();
+        });
+
         it('api_error_body_is_rejected', async () => {
             handler.post.mockResolvedValue(reply({ result: { data: null, errorMessage: 'Invalid scope', errorCode: 1 } }));
             const result = await manager.createFlowDraft({ name: FLOW_NAME, scope: 'global' });
@@ -200,6 +208,7 @@ describe('FlowAuthoringManager', () => {
             const read = handler.get.mock.calls[0][0];
             expect(read.path).toBe('/api/now/table/sys_hub_flow');
             expect(read.query).toMatchObject({ sysparm_query: `name=${FLOW_NAME}`, sysparm_limit: '2' });
+            expect(read.sensitive).toBe(true);
         });
 
         it('http_502_is_ambiguous', async () => {
@@ -305,8 +314,10 @@ describe('FlowAuthoringManager', () => {
             const del = handler.delete.mock.calls[0][0];
             expect(del.path).toBe(`/api/now/table/sys_hub_flow/${FLOW_ID}`);
             expect(del.query).toBeNull();
+            expect(del.sensitive).toBe(true);
             const readBack = handler.get.mock.calls[0][0];
             expect(readBack.query).toMatchObject({ sysparm_query: `sys_id=${FLOW_ID}`, sysparm_limit: '1', sysparm_fields: 'sys_id' });
+            expect(readBack.sensitive).toBe(true);
         });
 
         it('delete_reports_row_still_present', async () => {
@@ -449,6 +460,7 @@ describe('FlowAuthoringManager', () => {
             expect(request.path).toBe('/api/now/graphql');
             expect(request.json).toEqual({ query: buildFlowPatchDocument(PATCH), variables: {} });
             expect(request.requires).toBeUndefined();
+            expect(request.sensitive).toBe(true);
         });
 
         it('applyFlowPatch_sends_the_requested_style', async () => {
@@ -507,6 +519,20 @@ describe('FlowAuthoringManager', () => {
             const result = await manager.applyFlowPatch(PATCH, LEASE);
             expect(result).toMatchObject({ success: false, outcome: 'rejected', httpStatus: 400 });
             expect(result.errorMessage).not.toContain('Body:');
+        });
+
+        it('applyFlowPatch_http_400_from_a_sensitive_failure_is_rejected', async () => {
+            handler.post.mockRejectedValue(new Error('Sensitive request failed with status 400; no payload diagnostics retained'));
+            const result = await manager.applyFlowPatch(PATCH, LEASE);
+            expect(result).toMatchObject({ success: false, outcome: 'rejected', httpStatus: 400 });
+            expect(result.errorMessage).not.toContain('Body:');
+        });
+
+        it('applyFlowPatch_http_500_from_a_sensitive_failure_is_unknown', async () => {
+            handler.post.mockRejectedValue(new Error('Request failed with status 500'));
+            const result = await manager.applyFlowPatch(PATCH, LEASE);
+            expect(result).toMatchObject({ success: false, outcome: 'unknown', httpStatus: 500 });
+            expect(result.errorMessage).toMatch(/may have been applied/);
         });
 
         it('applyFlowPatch_lease_message_in_an_http_error_is_lease_missing', async () => {
@@ -599,6 +625,7 @@ describe('FlowAuthoringManager', () => {
             const request = handler.get.mock.calls[0][0];
             expect(request.path).toBe(`/api/now/processflow/flow/${FLOW_ID}`);
             expect(request.query).toEqual({ sysparm_transaction_scope: 'global' });
+            expect(request.sensitive).toBe(true);
             expect(result.success).toBe(true);
             expect(result.actionInstances?.map(a => a['id'])).toEqual(['0b6bbfd593d51b10aacd7bfdfaba108f', '8f6bbfd593d51b10aacd7bfdfaba1090']);
             expect(result.triggerInstances).toHaveLength(1);
@@ -1063,7 +1090,9 @@ describe('FlowAuthoringManager triggers (NSE-117)', () => {
             });
             const definition = await manager.resolveTriggerTemplate('Incident created (template)');
             expect(handler.get.mock.calls[0][0].query).toMatchObject({ sysparm_query: 'name=Incident created (template)', sysparm_limit: '2', sysparm_fields: 'sys_id,name' });
+            expect(handler.get.mock.calls[0][0].sensitive).toBe(true);
             expect(handler.get.mock.calls[1][0].query).toEqual({ draft: 'false', recordClassName: 'sys_hub_trigger_template' });
+            expect(handler.get.mock.calls[1][0].sensitive).toBe(true);
             expect(definition).toMatchObject({ sysId: TRG_TEMPLATE_ID, type: 'record_create', publishedVersion: TRG_PUBLISHED_ID,
                 isTemplate: true, baseDefinitionSysId: TRG_DEFINITION_ID, triggerType: '8886dd64c3d322002841b63b12d3aed4' });
             expect(definition.triggerValues).toHaveLength(3);
@@ -1158,6 +1187,7 @@ describe('FlowAuthoringManager triggers (NSE-117)', () => {
             expect(request.query).toEqual({ sysparm_transaction_scope: 'global' });
             expect(request.json).toEqual({ flow_catalog_model: TRG_CATALOG_ITEM, includeMultiRowVariableSets: true, selectedVariables: '' });
             expect(request.requires).toBe(READ_ONLY);
+            expect(request.sensitive).toBe(true);
             expect(result).toEqual({
                 success: true,
                 variables: [

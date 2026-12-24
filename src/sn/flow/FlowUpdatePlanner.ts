@@ -2299,7 +2299,7 @@ export class FlowUpdatePlanner {
                 sysparm_fields: VARIABLE_FIELDS,
                 sysparm_display_value: "false",
                 sysparm_exclude_reference_link: "true"
-            });
+            }, true);
         } catch (error) {
             if (isPolicyRefusal(error)) throw error;
             const status = httpStatusFromRequestError(error);

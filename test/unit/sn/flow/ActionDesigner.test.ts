@@ -253,6 +253,7 @@ describe('ActionDesigner', () => {
             fake.override = r => r.path === `${PF}/step_types` ? reply({ result }) : undefined;
             await expect(designer.getStepTypes('global')).resolves.toEqual(types);
             expect(fake.sent[0].query).toEqual({ sysparm_transaction_scope: 'global' });
+            expect(fake.sent[0].sensitive).toBe(true);
             expect(methods()).toEqual(['get']);
         });
 
@@ -295,6 +296,7 @@ describe('ActionDesigner', () => {
             expect(definition.steps).toEqual([logStep()]);
             expect(definition.outputs.map(o => o.name)).toEqual(['__action_status__', '__dont_treat_as_error__']);
             expect(methods()).toEqual(['get', 'get']);
+            expect(fake.sent.every(r => r.sensitive === true)).toBe(true);
             expect(fake.sent.every(r => (r.query as Json)['sysparm_transaction_scope'] === 'global')).toBe(true);
             expect(() => validateActionDefinition(definition, { sysId: LOG_ID, scope: 'global' })).not.toThrow();
         });
@@ -327,6 +329,13 @@ describe('ActionDesigner', () => {
             const error = await expectCode(designer.getDefinition(ID, SCOPE), 'action_api_error');
             expect(error.detail?.httpStatus).toBe(404);
             expect(error.detail?.providerMessage).not.toMatch(/secret/);
+        });
+
+        it('a sensitive HTTP failure still recovers the status', async () => {
+            fake.override = () => { throw new Error('Sensitive request failed with status 404; no payload diagnostics retained'); };
+            const error = await expectCode(designer.getDefinition(ID, SCOPE), 'action_api_error');
+            expect(error.detail?.httpStatus).toBe(404);
+            expect(fake.sent.every(r => r.sensitive === true)).toBe(true);
         });
     });
 
@@ -542,6 +551,7 @@ describe('ActionDesigner', () => {
             const insert = fake.sent.find(r => r.method === 'post');
             expect(insert?.query).toEqual({ sysparm_transaction_scope: SCOPE });
             expect(insert?.json).toEqual({ name: 'Synthetic REST action', description: 'Synthetic fixture for provider normalization', sys_scope: SCOPE });
+            expect(fake.sent.find(r => r.method === 'put')?.sensitive).toBe(true);
         });
 
         it('create keeps the fresh reserved outputs first and drops source outputs starting with __', async () => {
@@ -679,6 +689,8 @@ describe('ActionDesigner', () => {
             expect(result).toMatchObject({ sysId: ID, status: 'verified', httpWriteConfirmed: true });
             expect(result.definition['description']).toBe('Changed');
             expect(fake.putCount).toBe(1);
+            expect(fake.sent.find(r => r.method === 'put')?.sensitive).toBe(true);
+            expect(fake.sent.filter(r => r.path.startsWith(ACTION_PATH)).every(r => r.sensitive === true)).toBe(true);
         });
 
         it('update refuses a document missing a current top-level key', async () => {
@@ -746,6 +758,9 @@ describe('ActionDesigner', () => {
             expect(error.detail).toMatchObject({ status: 'unverified', httpStatus: 400 });
             expect(fake.sent.at(-1)?.method).toBe('put');
             expect(fake.putCount).toBe(2);
+            fake.putBehaviour = () => { throw new Error('Sensitive request failed with status 400; no payload diagnostics retained'); };
+            const sensitive = await expectCode(update(document), 'action_update_unverified');
+            expect(sensitive.detail).toMatchObject({ status: 'unverified', httpStatus: 400 });
         });
 
         it('an envelope error on the PUT is action_update_unverified, and a PUT echo of another id is refused', async () => {
@@ -838,6 +853,7 @@ describe('ActionDesigner', () => {
             const post = fake.sent.find(r => r.method === 'post');
             expect(post?.path).toBe(`${ACTION_PATH}/test`);
             expect(post?.query).toEqual({ sysparm_transaction_scope: SCOPE });
+            expect(post?.sensitive).toBe(true);
             const body = post?.json as Json;
             expect(Object.keys(body)).toEqual(['action', 'outputMap', 'runOnThread', 'tracingEnabled']);
             expect(body).toMatchObject({ outputMap: { message: 'hello' }, runOnThread: true, tracingEnabled: false });

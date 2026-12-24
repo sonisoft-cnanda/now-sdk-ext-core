@@ -399,7 +399,7 @@ export function verifyStagesPlaced(definition: FlowDefinitionReadResult, expecte
 async function readRows(instance: IServiceNowInstance, table: string, query: Record<string, string>): Promise<Record<string, unknown>[]> {
     let response: IHttpResponse<unknown>;
     try {
-        response = await new TableAPIRequest(instance).get<unknown>(table, query);
+        response = await new TableAPIRequest(instance).get<unknown>(table, query, true);
     } catch (error) {
         if (isPolicyRefusal(error)) throw error;
         throw new Error(`Reading ${table} failed: ${summarizeRequestError(error)}`);

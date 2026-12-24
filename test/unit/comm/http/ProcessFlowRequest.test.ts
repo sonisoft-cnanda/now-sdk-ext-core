@@ -51,6 +51,12 @@ describe('ProcessFlowRequest', () => {
         expect(request.path).toBe('/api/now/processflow/flow/a%2Fb');
         expect(request.query).toEqual({ sysparm_transaction_scope: 'global' });
         expect(request.requires).toBeUndefined();
+        expect(request.sensitive).toBeUndefined();
+    });
+
+    it('GET copies a sensitive flag onto the request', async () => {
+        await pfr.get('flow/{flow_sys_id}', { flow_sys_id: FLOW_ID }, { sysparm_transaction_scope: 'global' }, true);
+        expect(handler.get.mock.calls[0][0].sensitive).toBe(true);
     });
 
     it('POST keeps the existing four-argument signature and sends no requires', async () => {
@@ -59,6 +65,14 @@ describe('ProcessFlowRequest', () => {
         expect(request.path).toBe('/api/now/processflow/flow');
         expect(request.method).toBe('post');
         expect(request.json).toEqual({ name: 'x' });
+        expect('requires' in request).toBe(false);
+        expect(request.sensitive).toBeUndefined();
+    });
+
+    it('POST copies a sensitive flag onto the request without changing requires', async () => {
+        await pfr.post('flow/{id}/test', { id: FLOW_ID }, undefined, { outputMap: { token: 'x' } }, undefined, true);
+        const request = handler.post.mock.calls[0][0];
+        expect(request.sensitive).toBe(true);
         expect('requires' in request).toBe(false);
     });
 
@@ -87,6 +101,12 @@ describe('ProcessFlowRequest', () => {
     it('PUT copies a requires declaration onto the request', async () => {
         await pfr.put('flow/{id}', { id: FLOW_ID }, undefined, undefined, READ_ONLY);
         expect(handler.put.mock.calls[0][0].requires).toBe(READ_ONLY);
+    });
+
+    it('PUT copies a sensitive flag onto the request', async () => {
+        await pfr.put('action/action_types/{id}', { id: FLOW_ID }, undefined, { name: 'x' }, undefined, true);
+        expect(handler.put.mock.calls[0][0].sensitive).toBe(true);
+        expect(handler.put.mock.calls[0][0].requires).toBeUndefined();
     });
 
     it('DELETE sends no body', async () => {

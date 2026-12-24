@@ -669,6 +669,7 @@ describe('FlowSubflows', () => {
             await resolveSubflow(instance, ' NSE golden subflow ', 'global', reader);
             const request = handler.get.mock.calls[0][0];
             expect(request.path).toBe('/api/now/table/sys_hub_flow');
+            expect(request.sensitive).toBe(true);
             expect(request.query).toEqual({
                 sysparm_query: 'name=NSE golden subflow^type=subflow',
                 sysparm_limit: '2',
