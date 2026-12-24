@@ -11,7 +11,7 @@ import { XMLRecordManager } from "../xml/XMLRecordManager";
 import { UpdateSetPromotionError } from "./RetrievedUpdateSetModels";
 import type {
     LoadUpdateSetResult, PreviewProblem, PreviewProblems, PreviewResult, ProblemDecision, ProblemDecisionPlan, ProblemDecisionResult, PromotionErrorReason, PromotionOptions,
-    RetrievedUpdateSet, UpdateSetSource
+    RetrievedContents, RetrievedUpdate, RetrievedUpdateSet, UpdateSetSource
 } from "./RetrievedUpdateSetModels";
 import { UpdateSetXmlError, inspectUpdateSetXml } from "./UpdateSetXml";
 import type { UpdateSetXmlInspection } from "./UpdateSetXml";
@@ -23,6 +23,7 @@ const API = "/api/sn_cicd/update_set";
 const MARKER = "NEX_PREVIEW_DECISION:";
 const MAX_PROBLEMS = 500;
 const PAGE = 500;
+const MAX_UPDATES = 2000;
 const CHUNK = 50;
 
 /** The form actions behind each decision, and what the records say after it. */
@@ -163,6 +164,26 @@ export class RetrievedUpdateSetManager {
         if (!ran) throw new UpdateSetPromotionError("failed", `The preview failed: ${outcome.message || "no reason given"}. The set is in state ${set.state}.`, { setSysId: sysId, progressId: outcome.progressId ?? undefined });
         if (set.state !== "previewed") throw new UpdateSetPromotionError("outcome_unknown", `The preview ended but the set is in state ${set.state}. Look at it before trying again.`, { setSysId: sysId, progressId: outcome.progressId ?? undefined });
         return { set, ...found, clean: !found.undecided && !found.truncated };
+    }
+
+    /** What a set holds, and what a commit would do with it. Reads only. */
+    public async contents(sysId: string): Promise<RetrievedContents> {
+        this._checkIds(sysId);
+        const set = await this.get(sysId);
+        const rows = await this._pages("sys_update_xml", `remote_update_set=${sysId}^ORDERBYtype^ORDERBYsys_id`, "sys_id,name,type,target_name,action");
+        const proposed = new Map((await this._pages("sys_update_preview_xml", `remote_update.remote_update_set=${sysId}^ORDERBYsys_id`, "sys_id,remote_update,proposed_action")).map(row => [row["remote_update"], row["proposed_action"] ?? ""]));
+        const updates = rows.slice(0, MAX_UPDATES).map((row): RetrievedUpdate => ({
+            sysId: row["sys_id"], name: row["name"] ?? "", type: row["type"] ?? "", targetName: row["target_name"] ?? "", action: row["action"] ?? "", proposedAction: proposed.get(row["sys_id"]) || null
+        }));
+        const summary = new Map<string, RetrievedContents["summary"][number]>(), applied = updates.filter(update => !update.proposedAction?.startsWith("skip"));
+        for (const { type, action } of applied) {
+            const entry = summary.get(`${type} ${action}`) ?? { type, action, count: 0 };
+            entry.count++;
+            summary.set(`${type} ${action}`, entry);
+        }
+        return {
+            set, updates, summary: [...summary.values()].sort((a, b) => b.count - a.count || a.type.localeCompare(b.type) || a.action.localeCompare(b.action)), skipped: updates.length - applied.length, truncated: rows.length > MAX_UPDATES
+        };
     }
 
     /** The preview problems of a set, up to 500. Reads only. */
@@ -332,6 +353,16 @@ gs.print(${MarkerScriptRunner.literal(MARKER)} + JSON.stringify(nexOut));`;
         const byId = new Map(rows.map(row => [row["sys_id"], row]));
         const wrong = inspection.members.find(member => byId.get(member.sysId)?.["name"] !== member.name || byId.get(member.sysId)?.["action"] !== member.action);
         return wrong && `update ${wrong.name} is missing or different`;
+    }
+
+    /** Up to one more than {@link MAX_UPDATES} rows. */
+    private async _pages(table: string, query: string, fields: string): Promise<Array<Record<string, string>>> {
+        const rows: Array<Record<string, string>> = [];
+        for (;;) {
+            const page = await this._reader.rows(table, query, fields, { limit: Math.min(PAGE, MAX_UPDATES + 1 - rows.length), offset: rows.length, noCount: true });
+            rows.push(...page);
+            if (page.length < PAGE || rows.length > MAX_UPDATES) return rows;
+        }
     }
 
     private async _planned(setSysId: string, problemSysId: string, decision: ProblemDecision, readBack = false): Promise<{ plan: ProblemDecisionPlan; script: string; condition: string }> {

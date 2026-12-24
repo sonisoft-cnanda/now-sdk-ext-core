@@ -12,6 +12,7 @@ for (const problem of preview.problems) {
     const plan = await target.planDecision(set.sysId, problem.sysId, "skip");   // a person decides: plan.effect
     await target.applyDecision(plan);
 }
+const { summary, skipped } = await target.contents(set.sysId);                  // what the commit applies and leaves out
 await target.commit(set.sysId);
 ```
 
@@ -20,7 +21,7 @@ await target.commit(set.sysId);
 | `retrieve`, `preview`, `commit`, `commitOrdered` | The CICD Update Set API | `write`, role `sn_cicd.sys_ci_automation` |
 | `loadFromXml` | The form behind Import Update Set from XML | `write`, admin |
 | `applyDecision` | The instance's own Accept or Skip form action | `execute`, `write` |
-| `listSources`, `list`, `get`, `listProblems`, `planDecision` | Reads | nothing |
+| `listSources`, `list`, `get`, `contents`, `listProblems`, `planDecision` | Reads | nothing |
 
 - **A commit applies whatever the set holds**, scripts and scheduled jobs included.
 - No problem is ever decided on its own, and a set with undecided problems is not committed. `accept` applies the update

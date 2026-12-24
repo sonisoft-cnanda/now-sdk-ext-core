@@ -291,6 +291,15 @@ describe('deciding a problem', () => {
     });
 });
 
+it('contents says what a commit applies and leaves out', async () => {
+    const update = (sysId: string, type: string, action = 'INSERT_OR_UPDATE'): Row => ({ sys_id: sysId, name: `n${sysId}`, type, target_name: 't', action });
+    tables['sys_update_xml'] = [update('1', 'Business Rule'), update('2', 'Business Rule'), update('3', 'Business Rule', 'DELETE'), update('4', 'Script Include')];
+    tables['sys_update_preview_xml'] = [{ sys_id: 'p1', remote_update: '1', proposed_action: 'commit' }, { sys_id: 'p2', remote_update: '2', proposed_action: 'skip_collision' }];
+    const contents = await manager.contents(SET);
+    expect(contents).toMatchObject({ skipped: 1, truncated: false, summary: [{ type: 'Business Rule', action: 'DELETE', count: 1 }, { type: 'Business Rule', action: 'INSERT_OR_UPDATE', count: 1 }, { type: 'Script Include', count: 1 }] });
+    expect(contents.updates.map(entry => entry.proposedAction)).toEqual(['commit', 'skip_collision', null, null]);
+});
+
 it('list and get check their input', async () => {
     expect(await manager.list({ state: 'previewed', limit: 5 })).toHaveLength(1);
     await expect(manager.list({ limit: 0 })).rejects.toThrow(/limit/);

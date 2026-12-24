@@ -114,6 +114,11 @@ const id = (): string => randomBytes(16).toString('hex');
         console.log('accepted', JSON.stringify(accept));
         expect(accept).toMatchObject({ undecided: 0, proposedAction: 'commit', problem: { status: 'ignored' } });
 
+        const contents = await manager.contents(set.sysId);
+        console.log('contents', JSON.stringify(contents));
+        expect(contents).toMatchObject({ skipped: 1, truncated: false });
+        expect(contents.updates).toHaveLength(3);
+
         const again = await manager.preview(set.sysId);
         console.log('previewed again', again.undecided, again.problems.map(problem => problem.status));
         for (const [update, what] of [[skipped, 'skip'], [accepted, 'accept']] as const) {
