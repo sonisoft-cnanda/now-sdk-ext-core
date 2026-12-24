@@ -206,6 +206,12 @@ function exportedNames(): string[] {
         for (const name of ['TableReader', 'CountRunner', 'checkedLimit', 'sinceClause', 'RollbackWorkerClient']) expect(names).not.toContain(name);
     });
 
+    it('exports update set promotion, and keeps the CICD client internal', () => {
+        const names = exportedNames();
+        for (const name of ['RetrievedUpdateSetManager', 'RetrievedUpdateSet', 'PromotionOptions', 'UpdateSetPromotionError', 'isUpdateSetPromotionError', 'inspectUpdateSetXml', 'UpdateSetXmlInspection']) expect(names).toContain(name);
+        for (const name of ['CicdClient', 'CicdError', 'CicdFollowOptions']) expect(names).not.toContain(name);
+    });
+
     it('exports record versions, the payload functions and the revert error', () => {
         const names = exportedNames();
         for (const name of ['RecordVersionManager', 'RevertPlan', 'RecordVersion', 'parseUpdatePayload', 'diffPayloads', 'lineDiff', 'RecordRevertError', 'isRecordRevertError']) expect(names).toContain(name);
