@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from '@jest/globals';
-import { isSensitiveFlowField, maskSensitiveDefinition, maskSensitiveOutputs, sensitiveOutputNames } from '../../../../src/sn/flow/FlowSensitivity';
+import { holdsCredentialField, isSensitiveFlowField, maskSensitiveDefinition, maskSensitiveOutputs, sensitiveOutputNames } from '../../../../src/sn/flow/FlowSensitivity';
 import { exportDefinitionToManifest, toCreateManifest } from '../../../../src/sn/flow/FlowManifestExporter';
 
 type Rec = Record<string, unknown>;
@@ -15,6 +15,13 @@ describe('isSensitiveFlowField', () => {
         ['api_token', [{ type: 'string' }], true], ['pin', [{}], true], ['pin', [undefined], true], ['pin', [], true],
         ['pin', [{ type: 'password2' }, { type: 'string' }], true], ['note', [{ type: 'string' }], false]
     ])('%s %j -> %s', (name, fields, expected) => expect(isSensitiveFlowField(name, ...fields)).toBe(expected));
+});
+
+describe('holdsCredentialField', () => {
+    it.each([
+        ['user_password=x^name=Bob', true], ['name=a^^b^api_token=x', true], [{ user_password: 'x' }, true], [{ value: 'password=x' }, true],
+        ['name=user_password', false], ['name=a^^user_password=x', false], ['user_password=^name=Bob', false], [{ user_password: '' }, false], ['plain text', false], [null, false], [3, false]
+    ])('%j -> %s', (value, expected) => expect(holdsCredentialField(value)).toBe(expected));
 });
 
 describe('maskSensitive export', () => {

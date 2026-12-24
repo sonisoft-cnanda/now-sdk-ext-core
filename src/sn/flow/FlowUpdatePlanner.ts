@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ServiceNowInstance } from "../ServiceNowInstance";
 import { Logger } from "../../util/Logger";
 import { REDACTED } from "../../util/redact";
-import { isSensitiveFlowField } from "./FlowSensitivity";
+import { holdsCredentialField, isSensitiveFlowField } from "./FlowSensitivity";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { IHttpResponse } from "../../comm/http/IHttpResponse";
 import { isPolicyRefusal } from "../../policy/PolicyRefusal";
@@ -175,8 +175,9 @@ export interface FlowChange {
     /**
      * True when `before` or `after` may hold a credential: the saved field (step input, trigger input,
      * subflow input or output, flow variable) or the new field is of a password type (`password`,
-     * `password2`, "Password (2 Way Encrypted)", ...), its name is credential-like (`isSecretKey`), or the
-     * saved field's type cannot be determined. Absent on step-structure changes (`insert` / `delete` /
+     * `password2`, "Password (2 Way Encrypted)", ...), its name is credential-like (`isSecretKey`), the
+     * saved field's type cannot be determined, or the value is a field map (`template_value`) with a
+     * credential-named field. Absent on step-structure changes (`insert` / `delete` /
      * `order` / `parent` carrying ids or orders, stages) and on value changes known to be ordinary.
      *
      * Callers must not print `before` / `after` of a sensitive change; {@link maskSensitiveChanges}
@@ -196,9 +197,9 @@ export function maskSensitiveChanges(changes: FlowChange[], mask = REDACTED): Fl
     return (changes ?? []).map(change => (change?.sensitive === true ? { ...change, before: mask, after: mask } : { ...change }));
 }
 
-/** `change`, with `sensitive: true` when `sensitive` (absent otherwise). */
+/** `change`, with `sensitive: true` when `sensitive`, or when a field map in it holds a credential field (absent otherwise). */
 function valueChange(change: FlowChange, sensitive: boolean): FlowChange {
-    return sensitive ? { ...change, sensitive: true } : change;
+    return sensitive || holdsCredentialField(change.before) || holdsCredentialField(change.after) ? { ...change, sensitive: true } : change;
 }
 
 /** A saved step a whole-flow manifest did not mention: it is kept, never deleted. */
