@@ -70,7 +70,7 @@ function exportedNames(): string[] {
     it('exports the NSE-15 lifecycle and layout contracts and keeps their helpers internal', () => {
         const names = exportedNames();
         for (const name of ['WorkingSetManager', 'WorkingSetError', 'WorkingSet', 'UpdateSetSummary', 'UseUpdateSetResult', 'RestoreWorkingSetResult',
-            'MoveCaptureResult', 'FormLayoutWriter', 'FormLayout', 'FormLayoutWriteResult', 'StoreCustomizationOptions', 'CustomizationReport',
+            'MoveCaptureResult', 'FormLayoutWriter', 'FormLayout', 'FormLayoutWriteResult', 'StoreCustomizationOptions', 'CustomizationInventoryReport',
             'MetadataErrorDetail', 'ListLayoutWriter', 'ListLayout', 'ListLayoutWriteOptions', 'ListLayoutWriteResult',
             'ColumnWriter', 'ColumnWriteOptions', 'ColumnWriteResult', 'ColumnRemoveOptions', 'ColumnRemoveResult', 'ColumnRemovalLeftovers', 'ChoiceWriter', 'Choice', 'ChoiceColumn', 'ChoiceSetRef', 'ChoiceList',
             'ChoiceListOptions', 'ChoiceWriteOptions', 'ChoiceRemoveOptions', 'ChoiceWriteResult']) expect(names).toContain(name);
@@ -210,6 +210,11 @@ function exportedNames(): string[] {
         const names = exportedNames();
         for (const name of ['RetrievedUpdateSetManager', 'RetrievedUpdateSet', 'PromotionOptions', 'UpdateSetPromotionError', 'isUpdateSetPromotionError', 'inspectUpdateSetXml', 'UpdateSetXmlInspection']) expect(names).toContain(name);
         for (const name of ['CicdClient', 'CicdError', 'CicdFollowOptions']) expect(names).not.toContain(name);
+    });
+
+    it('exports the upgrade review', () => {
+        const names = exportedNames();
+        for (const name of ['SkippedUpdateReview', 'SkippedFinding', 'SkippedUpdateError', 'isSkippedUpdateError', 'CustomizationInventory', 'CustomizationInventoryReport', 'compareCustomizations']) expect(names).toContain(name);
     });
 
     it('exports record versions, the payload functions and the revert error', () => {

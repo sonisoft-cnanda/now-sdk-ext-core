@@ -491,6 +491,9 @@ script include and list layout, and removes them and their captures from the cur
 commits its own small sets on one instance and removes what they made. Retrieving from a source needs a second instance
 and is not covered.
 
+`test/integration/sn/upgrade/UpgradeReview_IT.test.ts` uses the same opt-in and guard. It makes its own script include,
+base version and finding, and removes them; it only reads real findings.
+
 ### The guard
 
 `test/integration/sn/flow/authoring/guard.ts` decides whether a suite may run.

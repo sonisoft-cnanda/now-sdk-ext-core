@@ -59,9 +59,15 @@ const id = (): string => randomBytes(16).toString('hex');
             for (const { sys_id } of await read('sys_update_xml', `name=${from}_${sysId}`, 'sys_id')) await table.delete('sys_update_xml', sys_id);
         }
         for (const set of local) await table.delete('sys_update_set', set);
+        // Every commit also writes an entry in the upgrade history.
+        for (const { sys_id } of await read('sys_upgrade_history', `to_versionSTARTSWITHApplied Update Set: ${marker}`, 'sys_id')) {
+            for (const log of await read('sys_upgrade_history_log', `upgrade_history=${sys_id}`, 'sys_id')) await table.delete('sys_upgrade_history_log', log['sys_id']);
+            await table.delete('sys_upgrade_history', sys_id);
+        }
         expect(await read('sys_remote_update_set', 'nameSTARTSWITHnexit.promo', 'sys_id')).toEqual([]);
         expect(await read('sys_update_set', 'nameSTARTSWITHnexit.promo', 'sys_id')).toEqual([]);
         expect(await read('sys_properties', 'nameSTARTSWITHnexit.promo', 'sys_id')).toEqual([]);
+        expect(await read('sys_upgrade_history', 'to_versionLIKEnexit.promo', 'sys_id')).toEqual([]);
     }, 180000);
 
     it('loads a file once, previews it clean, commits it, and loads its export no second time', async () => {

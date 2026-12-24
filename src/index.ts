@@ -161,6 +161,8 @@ export * from './sn/updateset/UpdateSetModels.js';
 export * from './sn/updateset/UpdateSetXml.js';
 export * from './sn/updateset/WorkingSetManager.js';
 export * from './sn/updateset/WorkingSetModels.js';
+export * from './sn/upgrade/CustomizationInventory.js';
+export * from './sn/upgrade/SkippedUpdateReview.js';
 export * from './sn/user/UserRequest.js';
 export * from './sn/variables/VariableDefinitions.js';
 export * from './sn/variables/VariableModels.js';

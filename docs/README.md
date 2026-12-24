@@ -187,6 +187,7 @@ try {
 - [Flow Definitions](./FlowDefinitions.md) - Read flow, subflow and action definitions as JSON
 - [Flow Authoring](./FlowAuthoring.md) - Create, edit, export, publish, test, copy and delete flows from a manifest; custom actions; why a flow ran
 - [Update Set Promotion](./UpdateSetPromotion.md) - Load or retrieve an update set, preview it, decide its problems and commit it
+- [Upgrade Review](./UpgradeReview.md) - List every customized file, and review what upgrades skipped
 - [Record Recovery](./RecordRecovery.md) - List and restore deleted records; see what a delete would cascade to and what refers to a record; compare and revert versions; read field changes and journal
 - [Background Scripts](./BackgroundScripts.md) - Record a run for rollback and undo it, cancel a run on the instance when it is stopped, run a stored fix script
 - [Knowledge Article Lifecycle](./KnowledgeLifecycle.md) - Publish, retire, republish, recall and check out articles through the knowledge base's own flows and approvals
