@@ -101,6 +101,12 @@ describe('output detectors', () => {
     ])('platform error in %j: %s', (output, found) => expect(detectPlatformScriptError(output) !== null).toBe(found));
     it.each([['Transaction cancelled: maximum execution time exceeded', true], [' Transaction cancelled<BR/>', true], ['*** Script: Transaction cancelled', false], ['Transaction cancelled\n*** Script: more', false], ['', false]])('cancelled %j: %s',
         (output, expected) => expect(isCancelledByPlatform(output)).toBe(expected));
+    it('recognises a cancelled run with markup around the line, and stays fast on a hostile page', () => {
+        expect(executor.parseScriptResult('<HTML><BODY>Transaction cancelled: user request<BR/></BODY></HTML>').cancelledByPlatform).toBe(true);
+        const started = Date.now();
+        try { executor.parseScriptResult(`x${'<'.repeat(200_000)}`); } catch { /* the XML parser refuses it; only the time matters */ }
+        expect(Date.now() - started).toBeLessThan(3000);
+    });
     it('a failed script is reported, not thrown', async () => {
         post.mockResolvedValue(reply(page('Script execution error: boom', LINK)));
         expect((await run()).platformError).toContain('boom');
@@ -134,7 +140,7 @@ describe('timeout and abort', () => {
         setTimeout(() => controller.abort(), 20);
         expect(await promise).toMatchObject({ reason: 'interrupt', cancel: { status: 'finished' }, result: { executionHistoryId: EXECUTION, rollbackRequested: true } });
     });
-    it.each([['silence', () => undefined], ['an error page', (r: ReturnType<typeof pending>) => r.resolve(reply('<html>oops</html>', 500))], ['a dropped request', (r: ReturnType<typeof pending>) => r.reject(new Error('reset'))]])(
+    it.each([['silence', () => undefined], ['an error page', (r: ReturnType<typeof pending>) => r.resolve(reply('<html>oops</html>', 500))], ['an unreadable page', (r: ReturnType<typeof pending>) => r.resolve(reply('x<<<<'))], ['a dropped request', (r: ReturnType<typeof pending>) => r.reject(new Error('reset'))]])(
         '%s after an accepted cancel: not_confirmed, and the message says it may still run', async (_name, settle) => {
             const request = pending();
             cancelReply = () => { settle(request); return Promise.resolve(reply(CANCEL_XML)); };

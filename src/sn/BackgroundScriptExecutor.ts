@@ -266,7 +266,12 @@ export class BackgroundScriptExecutor {
         clearTimeout(wait);
 
         const page: string = typeof response?.data === "string" ? response.data as string : "";
-        const result = page ? this._withRollbackRequest(this.parseScriptResult(page), options) : undefined;
+        let result: BackgroundScriptExecutionResult | undefined;
+        try {
+            result = page ? this._withRollbackRequest(this.parseScriptResult(page), options) : undefined;
+        } catch {
+            // An unreadable page proves nothing; the caller still has to hear that the script may be running.
+        }
         const stop = { reason, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
         if (result?.cancelledByPlatform) throw new ScriptStoppedError({ ...stop, cancel: { status: "cancelled", message: cancel.message } });
         // The output page of a script that ran to its end, not an error page or an empty answer.
@@ -310,7 +315,7 @@ export class BackgroundScriptExecutor {
             rollbackRequested: false,
             platformError: detectPlatformScriptError(compositeResult.rawResult),
             // A cancelled script's answer may be the bare line instead of the output page.
-            cancelledByPlatform: isCancelledByPlatform(compositeResult.rawResult) || isCancelledByPlatform(responseXML.replace(/<[^>]*>/g, "\n").trim())
+            cancelledByPlatform: isCancelledByPlatform(compositeResult.rawResult) || isCancelledByPlatform(responseXML.replace(/<[^<>]*>/g, "\n").trim())
         };
 
         this._logger.debug("parseScriptResult return value.", scriptResult);
