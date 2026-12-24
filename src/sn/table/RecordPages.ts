@@ -5,7 +5,9 @@
  * page the same way and say the same things about what they read.
  *
  * What decides whether more records match is the instance's total (X-Total-Count), sent with every page. A page
- * shorter than the limit is not the end: the instance leaves out records the user may not read after counting them.
+ * shorter than the limit, or empty, is not the end: the instance applies the limit first and then leaves out the
+ * records the user may not read. Measured: a window of 20 came back with 19 rows and more behind it, and one table
+ * returned no row with a total of 54. So reading moves on by the window asked for, not by the rows returned.
  *
  * Pages are read by sys_id when the order is ours: each page asks for the records after the last sys_id read.
  * Measured on a table that grows while it is read (syslog_transaction, about 15,000 rows): pages by offset repeated
@@ -15,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { TableAPIRequest } from '../../comm/http/TableAPIRequest';
+import { totalOf } from '../internal/ListTotal';
 import type { ServiceNowInstance } from '../ServiceNowInstance';
 
 /** Where one page sits among the records a query matches. */
@@ -24,7 +27,7 @@ export interface RecordPage {
     limit: number;
     /** True when records after this page match the query. */
     more: boolean;
-    /** The offset of the next page, when there is one. */
+    /** The offset of the next page, when there is one: the end of this window, however many rows came back. */
     nextOffset?: number;
     offset: number;
     /** Records the query matches, when the instance said. */
@@ -34,9 +37,9 @@ export interface RecordPage {
 /** Where a page of `count` records read at `offset` with `limit` sits among `total`. */
 export function pageOf(count: number, offset: number, limit: number, total?: number): RecordPage {
     // Without a total the only sign is a full page: more may match.
-    const more = total === undefined ? count >= limit : offset + count < total && count > 0;
+    const more = total === undefined ? count >= limit : offset + limit < total;
     const page: RecordPage = { count, limit, more, offset, ...(total === undefined ? {} : { total }) };
-    if (more) page.nextOffset = offset + Math.max(count, 1);
+    if (more) page.nextOffset = offset + limit;
     return page;
 }
 
@@ -77,13 +80,6 @@ function text(value: unknown): string {
     return typeof value === 'string' ? value : '';
 }
 
-function totalOf(headers: unknown): number | undefined {
-    if (!headers || typeof headers !== 'object') return undefined;
-    const raw = (headers as Record<string, unknown>)['x-total-count'] ?? (headers as Record<string, unknown>)['X-Total-Count'];
-    const value: unknown = Array.isArray(raw) ? (raw as unknown[])[0] : raw;
-    return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : typeof value === 'number' ? value : undefined;
-}
-
 export interface ReadPagesOptions {
     table: string;
     /** The caller's encoded query, without the order this adds. */
@@ -93,7 +89,7 @@ export interface ReadPagesOptions {
     displayValue?: boolean;
     /** Records per page, 1 to 10000. */
     pageSize: number;
-    /** Where to start, by offset: for the first page only. */
+    /** Where to start, by offset. With afterSysId, the offset among the records after that sys_id. */
     offset?: number;
     /** Where to start, after this sys_id, in sys_id order: the next page a previous read named. */
     afterSysId?: string;
@@ -104,6 +100,16 @@ export interface ReadPagesOptions {
     /** Stop after this many records, the last page cut to fit; more is then true. */
     maxRecords?: number;
 }
+
+/**
+ * Where the next page starts: give it back to `read` as it is, both parts when both are there.
+ *
+ * - `offset` alone: the order is the caller's own, or no record has been seen yet.
+ * - `afterSysId`: the order is ours, and this is the last sys_id seen.
+ * - `afterSysId` with `offset`: the windows after that sys_id returned no record up to that offset (the user may not
+ *   read those), and the total says there are more. Without the offset the same empty window would be read again.
+ */
+export type NextPage = { offset: number; afterSysId?: undefined } | { afterSysId: string; offset?: number };
 
 export interface ReadPagesResult {
     /**
@@ -118,8 +124,8 @@ export interface ReadPagesResult {
     repeated: number;
     /** True when records after the last one read match. */
     more: boolean;
-    /** How to read the next page, when more match: after a sys_id when the order is ours, otherwise by offset. */
-    next?: { offset: number } | { afterSysId: string };
+    /** How to read the next page. Always there when `more` is true, also after a page with no record on it. */
+    next?: NextPage;
     /** True when the order is ours (ORDERBYsys_id) and pages after the first are read by sys_id. */
     bySysId: boolean;
 }
@@ -136,6 +142,9 @@ export class RecordPages {
      * One page, or every page with `all`, given to `onPage` as they come. With the order this adds (ORDERBYsys_id),
      * pages after the first are read by sys_id; with the caller's own ORDERBY, by offset, and a record read twice is
      * given once.
+     *
+     * A page can hold fewer records than its window, or none, with more behind it. By sys_id, reading goes on after
+     * the last record seen, and past a window with none by offset until a record appears or the total is passed.
      */
     public async read(options: ReadPagesOptions): Promise<ReadPagesResult> {
         if (!Number.isInteger(options.pageSize) || options.pageSize < 1 || options.pageSize > 10000) {
@@ -156,9 +165,10 @@ export class RecordPages {
         let read = 0;
         let repeated = 0;
         let total: number | undefined;
-        const finish = (more: boolean, lastId: string): ReadPagesResult => {
-            // The next page: after the last sys_id given when the order is ours, otherwise by offset.
-            const next = !more ? undefined : bySysId && SYS_ID.test(lastId) ? { afterSysId: lastId } : { offset };
+        // Places in the query's list that reading has passed: see the guard at the end of the loop.
+        let passed = 0;
+        const finish = (more: boolean): ReadPagesResult => {
+            const next: NextPage | undefined = !more ? undefined : after === undefined ? { offset } : { afterSysId: after, ...(offset ? { offset } : {}) };
             return { ...(total === undefined ? {} : { total }), read, pages, repeated, more, ...(next ? { next } : {}), bySysId };
         };
         for (;;) {
@@ -166,7 +176,7 @@ export class RecordPages {
             const params: Record<string, string | number> = {
                 sysparm_query: after === undefined ? inStableOrder(query) : queryAfter(query, after),
                 sysparm_limit: options.pageSize,
-                sysparm_offset: after === undefined ? offset : 0,
+                sysparm_offset: offset,
                 sysparm_display_value: options.displayValue ? 'true' : 'false'
             };
             if (fields.length) params.sysparm_fields = (addedSysId ? [...fields, 'sys_id'] : fields).join(',');
@@ -184,34 +194,49 @@ export class RecordPages {
             const pageTotal = totalOf(response.headers);
             // The first page's total is what matched; a page after a sys_id counts only what is left after it.
             if (pages === 1) total = pageTotal;
-            const page = pageOf(rows.length, after === undefined ? offset : 0, options.pageSize, pageTotal);
-            const fresh: Array<{ id: string; row: Record<string, unknown> }> = [];
+            const page = pageOf(rows.length, offset, options.pageSize, pageTotal);
+            const given: Array<Record<string, unknown>> = [];
+            // Rows of this window dealt with: all of them, unless maxRecords cuts the page.
+            let taken = 0;
+            let lastId = '';
             for (const row of rows) {
                 const id = text(row.sys_id);
                 if (id && seen.has(id)) {
                     repeated++;
+                    taken++;
                     continue;
                 }
+                if (given.length >= remaining) break;
                 if (id) seen.add(id);
                 if (addedSysId) delete row.sys_id;
-                fresh.push({ id, row });
+                given.push(row);
+                lastId = id;
+                taken++;
             }
-            const given = fresh.length > remaining ? fresh.slice(0, remaining) : fresh;
-            if (given.length) await options.onPage(given.map(entry => entry.row));
+            if (given.length) await options.onPage(given);
             read += given.length;
-            const lastId = given.length ? given[given.length - 1].id : (after ?? '');
-            if (after === undefined) offset += given.length + (rows.length - fresh.length);
-            const cut = given.length < fresh.length;
-            if (cut || !options.all || !page.more) return finish(cut || page.more, lastId);
-            if (bySysId) {
-                if (!SYS_ID.test(lastId)) return finish(true, lastId);
+            const cut = taken < rows.length;
+            // The next window. After the last record given, when the order is ours: that also covers a cut page, and
+            // re-reads at most records this user may not see. A window with nothing new in it, or whose last record has
+            // no usable sys_id, is passed by offset, within the same query.
+            if (bySysId && SYS_ID.test(lastId)) {
                 after = lastId;
+                offset = 0;
+                passed += rows.length;
+            } else {
+                // Cut in the caller's own order: which places the hidden records had is not known, so the next read may
+                // repeat a record and never skips one.
+                offset += cut ? taken : options.pageSize;
+                passed += options.pageSize;
             }
-            // A table that keeps growing would never end the loop: stop well past what the first page counted.
-            if (total !== undefined && pages > Math.ceil(total / options.pageSize) + 10) return finish(true, lastId);
+            if (cut || !options.all || !page.more || read >= (options.maxRecords ?? Number.POSITIVE_INFINITY)) return finish(cut || page.more);
+            // A table that keeps growing would never end the loop: stop well past what the first page counted. Counted
+            // in places and not in pages: with many hidden records a page moves reading on by less than its window.
+            if (total !== undefined && passed > total + 10 * options.pageSize) return finish(true);
         }
     }
 }
+
 
 
 // ---- Writing records to a file.
@@ -223,7 +248,11 @@ const FORMAT_NAME: Record<RecordFileFormat, string> = { csv: 'CSV', json: 'a JSO
 
 /** The format a path names by its extension: .csv, .json, and anything else JSON Lines. */
 export function recordFileFormat(file: string, given?: string): RecordFileFormat {
-    if (given) return given as RecordFileFormat;
+    if (given) {
+        // An unknown one would write a file with nothing in it.
+        if (!(RECORD_FILE_FORMATS as readonly string[]).includes(given)) throw new RecordFileError('format_name', `"${given}" is not a file format. Use one of: ${RECORD_FILE_FORMATS.join(', ')}.`);
+        return given as RecordFileFormat;
+    }
     const extension = path.extname(file).toLowerCase();
     if (extension === '.csv') return 'csv';
     if (extension === '.json') return 'json';
@@ -234,9 +263,9 @@ export function describeRecordFileFormat(format: RecordFileFormat): string {
     return FORMAT_NAME[format];
 }
 
-export type RecordFileProblem = 'format_name' | 'no_directory' | 'is_directory' | 'append_json' | 'exists' | 'columns_differ';
+export type RecordFileProblem = 'format_name' | 'no_directory' | 'is_directory' | 'append_json' | 'exists' | 'columns_differ' | 'symlink' | 'not_a_file';
 
-/** A file that cannot be written as asked. Raised before anything is read, except columns_differ. */
+/** A file that cannot be written as asked. Raised before anything is read from the instance, except columns_differ. */
 export class RecordFileError extends Error {
     constructor(
         public readonly code: RecordFileProblem,
@@ -251,6 +280,8 @@ export class RecordFileError extends Error {
 /**
  * What can be refused before anything is read: a bare format name taken for a file name, a directory that does not
  * exist, a directory named as the file, --append to a JSON array, and a file that exists when append was not asked.
+ *
+ * A check of the path, for an early answer. What decides is RecordFile.open, which holds the file from then on.
  */
 export function checkRecordFile(file: string, format: RecordFileFormat, append: boolean): void {
     if ((RECORD_FILE_FORMATS as readonly string[]).includes(file.toLowerCase())) {
@@ -272,8 +303,9 @@ export function checkRecordFile(file: string, format: RecordFileFormat, append: 
         throw new RecordFileError('append_json', 'A JSON array cannot be added to: appending works with JSON Lines (.jsonl) and CSV.');
     }
     if (exists && !append) {
-        throw new RecordFileError('exists', `${resolved} already exists, and is not overwritten.`, ['Add these records to it (append).', 'Or write to another file.']);
+        throw existsError(resolved);
     }
+    if (append && fs.lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) throw symlinkError(resolved);
 }
 
 function csvCell(value: unknown): string {
@@ -281,21 +313,33 @@ function csvCell(value: unknown): string {
     return /[",\n\r]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
 }
 
-function firstLine(file: string): string {
-    const content = fs.readFileSync(file, 'utf8');
-    const end = content.indexOf('\n');
-    return (end === -1 ? content : content.slice(0, end)).replace(/\r$/, '');
-}
+const existsError = (file: string): RecordFileError =>
+    new RecordFileError('exists', `${file} already exists, and is not overwritten.`, ['Add these records to it (append).', 'Or write to another file.']);
+const symlinkError = (file: string): RecordFileError =>
+    new RecordFileError('symlink', `${file} is a symbolic link, and records are not added through one.`, ['Name the file it points to.']);
+const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code;
+
+/** 0 where the platform has no such flag (Windows): the link is then looked for before opening. */
+const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+/** Without it, opening a named pipe would wait for its other end. It changes nothing for a regular file. */
+const NON_BLOCK = fs.constants.O_NONBLOCK ?? 0;
 
 /**
  * A file that records are added to a page at a time: JSON Lines (one record per line; the one to append to), a JSON
- * array, or CSV (one header; a reference written as its stored value). Open it once, write every page, then close.
+ * array, or CSV (one header; a reference written as its stored value).
+ *
+ * `open` it before the first record is read, so that a refusal costs nothing; write every page; then `close`, or
+ * `abort` when the work failed. The file is opened once and every write goes to that descriptor: what the path names
+ * later does not matter.
  */
 export class RecordFile {
     public readonly format: RecordFileFormat;
     public readonly path: string;
     private _columns?: string[];
     private _written = 0;
+    private _fd?: number;
+    private _created = false;
+    private _closed = false;
 
     constructor(
         file: string,
@@ -311,20 +355,36 @@ export class RecordFile {
         return this._written;
     }
 
+    /**
+     * Opens the file: a new one, which must not exist (a symbolic link counts, also one to nothing), or with append
+     * the regular file that is there. `write` and `close` call it when it was not called.
+     */
+    public open(): void {
+        if (this._fd !== undefined) return;
+        if (this._closed) throw new Error(`${this.path} is closed.`);
+        try {
+            this._fd = (this._append ? this._openExisting() : undefined) ?? this._create();
+        } catch (error) {
+            this._closed = true;
+            throw error;
+        }
+    }
+
     /** Adds one page. `fields` are the columns asked for, in that order; without them, the columns of the first record. */
     public write(records: Array<Record<string, unknown>>, fields?: string[]): void {
         if (records.length === 0) return;
+        this.open();
         let out = '';
         switch (this.format) {
             case 'csv': {
                 if (!this._columns) {
-                    this._columns = fields?.length ? fields : Object.keys(records[0]);
-                    const header = this._columns.map(column => csvCell(column)).join(',');
-                    const existing = this._append && fs.existsSync(this.path) ? firstLine(this.path) : '';
-                    if (existing && existing !== header) {
-                        throw new RecordFileError('columns_differ', `${this.path} has other columns (${existing}) than these records (${header}); nothing was added to it.`);
+                    const wanted = fields?.length ? fields : Object.keys(records[0]);
+                    const header = wanted.map(column => csvCell(column)).join(',');
+                    if (this._size() === 0) out += `${header}\n`;
+                    else if (!this._startsWithLine(header)) {
+                        throw new RecordFileError('columns_differ', `The header of ${this.path} differs from the columns of these records (${header}); nothing was added to it.`);
                     }
-                    if (!existing) out += `${header}\n`;
+                    this._columns = wanted;
                 }
                 const columns = this._columns;
                 for (const record of records) out += `${columns.map(column => csvCell(record[column])).join(',')}\n`;
@@ -339,21 +399,139 @@ export class RecordFile {
                 break;
             }
         }
-        fs.appendFileSync(this.path, out);
+        // The first record must not continue the last line of a file that does not end in a line break.
+        if (this._written === 0 && this.format !== 'json' && this._endsMidLine()) out = `\n${out}`;
+        this._put(out);
         this._written += records.length;
     }
 
+    /** Ends the file and closes it. With no record written, a new file is an empty one: "no records" is a file too. */
     public close(): void {
-        if (this.format === 'json') {
-            if (this._written === 0) fs.appendFileSync(this.path, '[');
-            fs.appendFileSync(this.path, '\n]\n');
+        if (this._closed) return;
+        this.open();
+        try {
+            if (this.format === 'json') this._put(this._written === 0 ? '[\n]\n' : '\n]\n');
+        } finally {
+            this._release();
         }
-        // Nothing was written and nothing was there: leave an empty file, so that "no records" is a file too.
-        if (!fs.existsSync(this.path)) fs.writeFileSync(this.path, '');
+    }
+
+    /**
+     * Closes the file after a failure: what was written stays, and a JSON array is ended so that it can be read. A
+     * file this object created and wrote no record to is removed. Never throws: the failure is what matters.
+     */
+    public abort(): void {
+        if (this._closed) return;
+        const unused = this._created && this._written === 0;
+        try {
+            if (this._written > 0 && this.format === 'json') this._put('\n]\n');
+            // Only the file that was created: another one may have taken its name.
+            if (unused && this._isAtPath()) fs.unlinkSync(this.path);
+        } catch {
+            // The caller has the error that led here.
+        }
+        try {
+            this._release();
+        } catch {
+            // As above.
+        }
+    }
+
+    private _create(): number {
+        try {
+            // Exclusive ('x'), so that nothing that appeared since the check is written to, and no link is followed.
+            // 'a' and not 'w', so that a write after a failed one was taken back lands at the end of the file.
+            const fd = fs.openSync(this.path, 'ax+');
+            this._created = true;
+            return fd;
+        } catch (error) {
+            if (codeOf(error) === 'EEXIST') throw existsError(this.path);
+            throw error;
+        }
+    }
+
+    /** The descriptor of the file to append to, or undefined when there is none. */
+    private _openExisting(): number | undefined {
+        let fd: number;
+        try {
+            if (!NO_FOLLOW && fs.lstatSync(this.path).isSymbolicLink()) throw symlinkError(this.path);
+            // Read as well as append: the header and the last character are looked at through this descriptor.
+            fd = fs.openSync(this.path, fs.constants.O_RDWR | fs.constants.O_APPEND | NO_FOLLOW | NON_BLOCK);
+        } catch (error) {
+            if (codeOf(error) === 'ENOENT') return undefined;
+            if (codeOf(error) === 'ELOOP') throw symlinkError(this.path);
+            if (codeOf(error) === 'EISDIR') throw new RecordFileError('is_directory', `The output file names a directory: ${this.path}. Give a file name.`);
+            throw error;
+        }
+        if (fs.fstatSync(fd).isFile()) return fd;
+        fs.closeSync(fd);
+        throw new RecordFileError('not_a_file', `${this.path} is not a regular file; records are only added to one.`);
+    }
+
+    private _size(): number {
+        return fs.fstatSync(this._fd).size;
+    }
+
+    /** Whether the first line of the file is `line`. Reads no more than that line would take. */
+    private _startsWithLine(line: string): boolean {
+        const wanted = Buffer.from(line, 'utf8');
+        const buffer = Buffer.alloc(wanted.length + 2);
+        const length = fs.readSync(this._fd, buffer, 0, buffer.length, 0);
+        if (length < wanted.length || !buffer.subarray(0, wanted.length).equals(wanted)) return false;
+        const rest = buffer.toString('latin1', wanted.length, length);
+        return rest === '' || rest.startsWith('\n') || rest === '\r\n' || (rest === '\r' && this._size() === length);
+    }
+
+    private _endsMidLine(): boolean {
+        const size = this._size();
+        if (size === 0) return false;
+        const last = Buffer.alloc(1);
+        fs.readSync(this._fd, last, 0, 1, size - 1);
+        return last[0] !== 0x0a;
+    }
+
+    /** Writes all of it, or leaves the file as it was: half a record would make the count wrong. */
+    private _put(content: string): void {
+        const data = Buffer.from(content, 'utf8');
+        const before = this._size();
+        let done = 0;
+        try {
+            while (done < data.length) done += fs.writeSync(this._fd, data, done, data.length - done);
+        } catch (error) {
+            // Not when something else wrote to the file meanwhile: that would be cut off with it.
+            if (done > 0 && this._size() === before + done) fs.ftruncateSync(this._fd, before);
+            throw error;
+        }
+    }
+
+    private _isAtPath(): boolean {
+        const mine = fs.fstatSync(this._fd);
+        const there = fs.lstatSync(this.path);
+        return mine.dev === there.dev && mine.ino === there.ino;
+    }
+
+    private _release(): void {
+        this._closed = true;
+        const fd = this._fd;
+        this._fd = undefined;
+        if (fd !== undefined) fs.closeSync(fd);
     }
 }
 
-/** Reads every page of a query into a file: what an export does. Closes the file whatever happens. */
+/** Says how many records a failed export left in the file, on the error itself, so that what kind it is stays known. */
+function withRecordCount(error: unknown, out: RecordFile, append: boolean): unknown {
+    if (out.count > 0 && error instanceof Error) {
+        const count = `${out.count} ${out.count === 1 ? 'record' : 'records'}`;
+        error.message = `${error.message} ${append ? `${count} had been added to ${out.path}, and are still there.` : `${out.path} holds the ${count} read before that.`}`;
+    }
+    return error;
+}
+
+/**
+ * Reads every page of a query into a file: what an export does. The file is opened before anything is read, and
+ * closed whatever happens. A failure before the first record leaves no new file; a later one leaves the records
+ * written, and its message says how many.
+ */
 export async function exportRecords(
     instance: ServiceNowInstance,
     options: Omit<ReadPagesOptions, 'onPage' | 'all'> & { file: string; format?: RecordFileFormat; append?: boolean; preview?: number }
@@ -361,6 +539,7 @@ export async function exportRecords(
     const format = recordFileFormat(options.file, options.format);
     checkRecordFile(options.file, format, Boolean(options.append));
     const out = new RecordFile(options.file, format, Boolean(options.append));
+    out.open();
     const preview: Array<Record<string, unknown>> = [];
     const keep = options.preview ?? 3;
     try {
@@ -372,8 +551,10 @@ export async function exportRecords(
                 for (const record of records) if (preview.length < keep) preview.push(record);
             }
         });
-        return { ...result, file: out.path, format, written: out.count, preview };
-    } finally {
         out.close();
+        return { ...result, file: out.path, format, written: out.count, preview };
+    } catch (error) {
+        out.abort();
+        throw withRecordCount(error, out, Boolean(options.append));
     }
 }

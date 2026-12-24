@@ -29,6 +29,8 @@ const make = (count: number): Array<Record<string, unknown>> =>
 let rows: Array<Record<string, unknown>>;
 let onRead: (() => void) | undefined;
 let extra = 0;
+/** Records the user may not read: counted, and left out of a window after the limit was applied. */
+let hidden = new Set<unknown>();
 const get = jest.spyOn(TableAPIRequest.prototype, 'get');
 const instance = { getAlias: () => 'test' } as unknown as ServiceNowInstance;
 
@@ -43,6 +45,7 @@ function serve(): void {
         const fields = q.sysparm_fields ? String(q.sysparm_fields).split(',') : undefined;
         const page = matched
             .slice(offset, offset + Number(q.sysparm_limit))
+            .filter(row => !hidden.has(row.sys_id))
             .map(row => (fields ? Object.fromEntries(fields.map(name => [name, row[name]])) : { ...row }));
         onRead?.();
         return { status: 200, headers: { 'x-total-count': String(matched.length + extra) }, bodyObject: { result: page } } as never;
@@ -54,6 +57,7 @@ beforeEach(() => {
     rows = make(45);
     onRead = undefined;
     extra = 0;
+    hidden = new Set();
     get.mockReset();
     serve();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-record-pages-'));
@@ -78,7 +82,11 @@ describe('pageOf, inStableOrder, pagesBySysId', () => {
     it('goes by the total, not by a short page', () => {
         expect(pageOf(20, 0, 20, 59)).toEqual({ count: 20, limit: 20, more: true, nextOffset: 20, offset: 0, total: 59 });
         expect(pageOf(19, 40, 20, 59)).toMatchObject({ more: false });
-        expect(pageOf(15, 0, 20, 40)).toMatchObject({ more: true, nextOffset: 15 });
+        // The window decides: 5 of these 20 were hidden, and the next page starts at 20, not at 15.
+        expect(pageOf(15, 0, 20, 40)).toMatchObject({ more: true, nextOffset: 20 });
+        expect(pageOf(19, 40, 20, 60)).toMatchObject({ more: false });
+        expect(pageOf(0, 0, 20, 54)).toMatchObject({ more: true, nextOffset: 20 });
+        expect(pageOf(0, 40, 20, 54)).toMatchObject({ more: false });
         expect(pageOf(20, 0, 20)).toMatchObject({ more: true });
     });
 
@@ -143,6 +151,111 @@ describe('RecordPages.read', () => {
         expect(result.more).toBe(true);
     });
 
+    describe('with records the user may not read', () => {
+        const hide = (from: number, to: number): void => {
+            for (let index = from; index < to; index++) hidden.add(id(index * 10));
+        };
+        const asked = () => get.mock.calls.map(call => {
+            const params = call[1] as Record<string, unknown>;
+            return [/sys_id>(\w+)/.exec(String(params.sysparm_query))?.[1], params.sysparm_offset];
+        });
+        const visible = () => rows.filter(row => !hidden.has(row.sys_id)).map(row => row.number);
+
+        it('reads past a first window with no record', async () => {
+            hide(0, 25);
+            const { given, result } = await readAll();
+            expect(given.map(row => row.number)).toEqual(visible());
+            expect(result).toMatchObject({ read: 20, more: false, total: 45 });
+            expect(result.next).toBeUndefined();
+        });
+
+        it('passes empty windows after a sys_id by offset, and starts again at 0 after the next record', async () => {
+            rows = make(100);
+            hide(10, 70);
+            const { given } = await readAll();
+            expect(given.map(row => row.number)).toEqual(visible());
+            expect(asked()).toEqual([[undefined, 0], [id(90), 0], [id(90), 20], [id(90), 40], [id(90), 60], [id(890), 0]]);
+        });
+
+        it('ends when every record is hidden', async () => {
+            hide(0, 45);
+            const { result } = await readAll();
+            expect(result).toMatchObject({ read: 0, pages: 3, more: false });
+        });
+
+        it('passes hidden records in the order of the caller by the window too', async () => {
+            hide(0, 25);
+            const { given } = await readAll({ query: 'ORDERBYnumber' });
+            expect(given.map(row => row.number)).toEqual(visible());
+            expect(asked().map(([, offset]) => offset)).toEqual([0, 20, 40]);
+        });
+
+        it.each([['', 'ORDERBYsys_id'], ['ORDERBYnumber', 'its own order']])('one page at a time, next always leads on: %j (%s)', async query => {
+            rows = make(100);
+            hide(0, 30);
+            hide(35, 80);
+            const given: unknown[] = [];
+            let next: Awaited<ReturnType<typeof readAll>>['result']['next'] = undefined;
+            for (let page = 0; page < 20; page++) {
+                const one = await readAll({ all: false, query, ...next });
+                given.push(...one.given.map(row => row.number));
+                expect(one.result.next === undefined).toBe(!one.result.more);
+                next = one.result.next;
+                if (!next) break;
+            }
+            expect(next).toBeUndefined();
+            expect(given).toEqual(visible());
+        });
+
+        it('names both the sys_id and the offset after an empty window behind a cursor, and the offset alone before any record', async () => {
+            rows = make(100);
+            hide(0, 20);
+            expect((await readAll({ all: false })).result).toMatchObject({ more: true, next: { offset: 20 }, read: 0 });
+            hidden.clear();
+            hide(10, 70);
+            expect((await readAll({ all: false, afterSysId: id(90) })).result).toMatchObject({ more: true, next: { afterSysId: id(90), offset: 20 }, read: 0 });
+        });
+
+        it('does not take the many short pages of a mostly hidden table for one that never ends', async () => {
+            // One visible record in eleven, so a page of 20 moves on by 11: far more pages than 1000 / 20.
+            rows = make(1000);
+            for (let index = 0; index < 1000; index++) if (index % 11 !== 0) hidden.add(id(index * 10));
+            const { given, result } = await readAll();
+            expect(given.map(row => row.number)).toEqual(visible());
+            expect(result.pages).toBeGreaterThan(1000 / 20 + 10);
+            expect(result.more).toBe(false);
+        });
+    });
+
+    it('still stops on a table that grows faster than it is read', async () => {
+        let created = 1000;
+        onRead = () => {
+            for (let index = 0; index < 20; index++) rows.push({ number: 'NEW', short_description: '', sys_id: id(created++) });
+        };
+        const { result } = await readAll();
+        expect(result.more).toBe(true);
+        expect(result.pages).toBeLessThan(20);
+    });
+
+    it('reads a page that ends on a sys_id that is a name, and goes on by offset', async () => {
+        rows.forEach((row, index) => { row.sys_id = `sysverb_${String(index).padStart(3, '0')}`; });
+        const { given, result } = await readAll();
+        expect(given).toHaveLength(45);
+        expect(result.more).toBe(false);
+    });
+
+    it('asks for nothing more when maxRecords ends at the end of a page, and still says more match', async () => {
+        const { given, result } = await readAll({ maxRecords: 20 });
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(given).toHaveLength(20);
+        expect(result).toMatchObject({ more: true, next: { afterSysId: id(190) }, read: 20 });
+    });
+
+    it('cut in the order of the caller, next starts at the first record not given', async () => {
+        const { result } = await readAll({ maxRecords: 30, query: 'ORDERBYnumber' });
+        expect(result).toMatchObject({ more: true, next: { offset: 30 }, read: 30 });
+    });
+
     it('stops at maxRecords and says more match', async () => {
         const { given, result } = await readAll({ maxRecords: 30 });
         expect(given).toHaveLength(30);
@@ -203,5 +316,165 @@ describe('RecordFile and exportRecords', () => {
         const out = new RecordFile(csv, 'csv', true);
         expect(() => out.write([{ number: 'INC1' }], ['number'])).toThrow(RecordFileError);
         expect(() => checkRecordFile(csv, 'csv', true)).not.toThrow();
+    });
+    describe('the file is held from before the first read', () => {
+        const options = { table: 'incident', fields: ['number'], pageSize: 20 };
+        const lines = (file: string): string[] => fs.readFileSync(file, 'utf8').trim().split('\n');
+        const fds = (): number => fs.readdirSync('/proc/self/fd').length;
+
+        it('refuses a link to nothing, whose target would have been created', async () => {
+            const target = path.join(dir, 'elsewhere.jsonl');
+            const link = path.join(dir, 'link.jsonl');
+            fs.symlinkSync(target, link);
+            await expect(exportRecords(instance, { ...options, file: link })).rejects.toMatchObject({ code: 'exists' });
+            expect(get).not.toHaveBeenCalled();
+            expect(fs.existsSync(target)).toBe(false);
+            expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+        });
+
+        it('refuses a file that appeared after the check, and leaves it alone', () => {
+            const file = path.join(dir, 'late.jsonl');
+            checkRecordFile(file, 'jsonl', false);
+            const out = new RecordFile(file, 'jsonl', false);
+            fs.writeFileSync(file, 'theirs');
+            expect(() => out.write([{ a: 1 }])).toThrow(expect.objectContaining({ code: 'exists' }));
+            out.close();
+            out.abort();
+            expect(fs.readFileSync(file, 'utf8')).toBe('theirs');
+        });
+
+        it('does not append through a symbolic link, by the check or by the file itself', async () => {
+            const target = path.join(dir, 'target.jsonl');
+            const link = path.join(dir, 'link.jsonl');
+            fs.writeFileSync(target, '{}\n');
+            fs.symlinkSync(target, link);
+            await expect(exportRecords(instance, { ...options, file: link, append: true })).rejects.toMatchObject({ code: 'symlink' });
+            expect(() => new RecordFile(link, 'jsonl', true).open()).toThrow(expect.objectContaining({ code: 'symlink' }));
+            expect(get).not.toHaveBeenCalled();
+            expect(fs.readFileSync(target, 'utf8')).toBe('{}\n');
+        });
+
+        it('appends only to a regular file', () => {
+            expect(() => new RecordFile('/dev/null', 'jsonl', true).open()).toThrow(expect.objectContaining({ code: 'not_a_file' }));
+            expect(() => new RecordFile(dir, 'jsonl', true).open()).toThrow(expect.objectContaining({ code: 'is_directory' }));
+        });
+
+        it('writes every page to the file it opened, whatever takes its name meanwhile', async () => {
+            const file = path.join(dir, 'moved.jsonl');
+            const other = path.join(dir, 'other.jsonl');
+            fs.writeFileSync(other, 'theirs\n');
+            let reads = 0;
+            onRead = () => {
+                if (++reads === 2) {
+                    fs.renameSync(file, `${file}.held`);
+                    fs.symlinkSync(other, file);
+                }
+            };
+            await exportRecords(instance, { ...options, file });
+            expect(fs.readFileSync(other, 'utf8')).toBe('theirs\n');
+            expect(lines(`${file}.held`)).toHaveLength(45);
+        });
+
+        it('leaves no file when the first read fails, and closes it', async () => {
+            const before = fds();
+            for (const [name, append] of [['a.jsonl', false], ['a.json', false], ['a.csv', true]] as const) {
+                const file = path.join(dir, name);
+                get.mockResolvedValueOnce({ status: 500, headers: {}, bodyObject: {} } as never);
+                await expect(exportRecords(instance, { ...options, file, append })).rejects.toThrow(new RecordPageError('Reading incident failed: HTTP 500.'));
+                expect(fs.existsSync(file)).toBe(false);
+            }
+            expect(fds()).toBe(before);
+        });
+
+        it('removes only the file it created', async () => {
+            const there = path.join(dir, 'there.jsonl');
+            fs.writeFileSync(there, '');
+            get.mockResolvedValueOnce({ status: 500, headers: {}, bodyObject: {} } as never);
+            await expect(exportRecords(instance, { ...options, file: there, append: true })).rejects.toThrow('HTTP 500');
+            expect(fs.existsSync(there)).toBe(true);
+            const taken = path.join(dir, 'taken.jsonl');
+            const out = new RecordFile(taken, 'jsonl', false);
+            out.open();
+            fs.renameSync(taken, `${taken}.held`);
+            fs.writeFileSync(taken, 'theirs');
+            out.abort();
+            expect(fs.readFileSync(taken, 'utf8')).toBe('theirs');
+        });
+
+        it('keeps what was written when a later read fails, and says how many records that is', async () => {
+            const failSecond = (): void => {
+                let reads = 0;
+                onRead = () => { if (++reads === 2) throw new RecordPageError('The connection was lost.'); };
+            };
+            const file = path.join(dir, 'part.json');
+            failSecond();
+            const error = await exportRecords(instance, { ...options, file }).catch(e => e);
+            expect(error).toBeInstanceOf(RecordPageError);
+            expect(error.message).toBe(`The connection was lost. ${file} holds the 20 records read before that.`);
+            expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toHaveLength(20);
+            const grown = path.join(dir, 'grown.jsonl');
+            fs.writeFileSync(grown, '{}\n');
+            failSecond();
+            await expect(exportRecords(instance, { ...options, file: grown, append: true })).rejects.toThrow(`20 records had been added to ${grown}, and are still there.`);
+            expect(lines(grown)).toHaveLength(21);
+        });
+
+        it('close can be called twice, and closes the descriptor', () => {
+            const before = fds();
+            const file = path.join(dir, 'twice.json');
+            const out = new RecordFile(file, 'json', false);
+            out.write([{ a: 1 }]);
+            out.close();
+            out.close();
+            expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([{ a: 1 }]);
+            expect(fds()).toBe(before);
+            expect(() => out.write([{ a: 2 }])).toThrow('is closed');
+        });
+    });
+
+    it('starts a new line when the file to append to does not end with one', () => {
+        const jsonl = path.join(dir, 'open.jsonl');
+        fs.writeFileSync(jsonl, '{"a":1}');
+        const first = new RecordFile(jsonl, 'jsonl', true);
+        first.write([{ a: 2 }]);
+        first.write([{ a: 3 }]);
+        first.close();
+        expect(fs.readFileSync(jsonl, 'utf8')).toBe('{"a":1}\n{"a":2}\n{"a":3}\n');
+        for (const start of ['a,b\n1,2', 'a,b']) {
+            const csv = path.join(dir, 'open.csv');
+            fs.writeFileSync(csv, start);
+            const out = new RecordFile(csv, 'csv', true);
+            out.write([{ a: 3, b: 4 }]);
+            out.close();
+            expect(fs.readFileSync(csv, 'utf8')).toBe(`${start}\n3,4\n`);
+        }
+    });
+
+    it('compares the CSV header without quoting what the file holds, and accepts a CRLF one', () => {
+        const csv = path.join(dir, 'secret.csv');
+        const content = `password hunter2${'x'.repeat(100)}\n`;
+        fs.writeFileSync(csv, content);
+        const out = new RecordFile(csv, 'csv', true);
+        const attempt = (): unknown => {
+            try {
+                out.write([{ number: 'INC1' }], ['number']);
+            } catch (error) {
+                return error;
+            }
+            return undefined;
+        };
+        expect(attempt()).toMatchObject({ code: 'columns_differ', message: `The header of ${csv} differs from the columns of these records (number); nothing was added to it.` });
+        // Tried again, it is refused again.
+        expect(attempt()).toMatchObject({ code: 'columns_differ' });
+        out.close();
+        expect(fs.readFileSync(csv, 'utf8')).toBe(content);
+        // A header that only starts the same is another header.
+        fs.writeFileSync(csv, 'number,state\n');
+        expect(() => new RecordFile(csv, 'csv', true).write([{ number: 'INC1' }], ['number'])).toThrow(RecordFileError);
+        fs.writeFileSync(csv, 'number\r\nINC0\r\n');
+        const crlf = new RecordFile(csv, 'csv', true);
+        crlf.write([{ number: 'INC1' }], ['number']);
+        crlf.close();
+        expect(fs.readFileSync(csv, 'utf8')).toBe('number\r\nINC0\r\nINC1\n');
     });
 });
