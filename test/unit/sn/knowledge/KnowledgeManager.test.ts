@@ -540,30 +540,8 @@ describe('KnowledgeManager - Unit Tests', () => {
         });
     });
 
-    describe('publishArticle', () => {
-        it('should set workflow_state to published', async () => {
-            const mockArticle = { sys_id: 'art1', short_description: 'Test', workflow_state: 'published' };
-            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse(mockArticle));
-
-            const result = await knowledgeMgr.publishArticle('art1');
-
-            expect(result.workflow_state).toBe('published');
-            expect(mockRequestHandler.put).toHaveBeenCalledTimes(1);
-
-            const callArgs = mockRequestHandler.put.mock.calls[0][0] as any;
-            expect(callArgs.json.workflow_state).toBe('published');
-        });
-
-        it('should throw error if sysId is empty', async () => {
-            await expect(knowledgeMgr.publishArticle(''))
-                .rejects.toThrow('Article sys_id is required');
-        });
-
-        it('should throw error on failed API call', async () => {
-            mockRequestHandler.put.mockResolvedValueOnce(createErrorResponse(500));
-
-            await expect(knowledgeMgr.publishArticle('art1'))
-                .rejects.toThrow("Failed to update article 'art1'");
-        });
+    // publishArticle's lifecycle behaviour is covered in KnowledgeLifecycle.test.ts.
+    it('publishArticle refuses an empty sys_id', async () => {
+        await expect(knowledgeMgr.publishArticle('')).rejects.toThrow('Article sys_id is required');
     });
 });

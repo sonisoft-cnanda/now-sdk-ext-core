@@ -190,7 +190,7 @@ export interface CreateArticleOptions {
     knowledgeBaseSysId: string;
     /** Category sys_id */
     categorySysId?: string;
-    /** Workflow state (default "draft") */
+    /** Only "draft" (the default) is accepted; publish with KnowledgeManager.publishArticle */
     workflowState?: string;
     /** Article type */
     articleType?: string;
@@ -212,7 +212,7 @@ export interface UpdateArticleOptions {
     knowledgeBaseSysId?: string;
     /** Updated category sys_id */
     categorySysId?: string;
-    /** Updated workflow state */
+    /** Accepted only when equal to the saved state; change it with KnowledgeManager.runLifecycle */
     workflowState?: string;
     /** Updated article type */
     articleType?: string;

@@ -195,6 +195,12 @@ function exportedNames(): string[] {
         expect(names).toContain('FlowActionResult');
     });
 
+    it('exports the knowledge lifecycle types and keeps the script helper internal', () => {
+        const names = exportedNames();
+        for (const name of ['KnowledgeManager', 'KnowledgeLifecycleAction', 'KnowledgeLifecycleResult', 'KnowledgeLifecyclePreview']) expect(names).toContain(name);
+        for (const name of ['MarkerScriptRunner', 'decodeScriptOutput']) expect(names).not.toContain(name);
+    });
+
     it('exports the planned-change masking helper beside FlowChange', () => {
         const names = exportedNames();
         expect(names).toContain('FlowChange');

@@ -474,6 +474,10 @@ SN_CRED_STORE=file FLOW_AUTHORING_LIVE=1 SN_INSTANCE_ALIAS=dev528548 \
 
 Pass several suite paths to run them together. Each scenario has a timeout of one to five minutes.
 
+`test/integration/sn/knowledge/KnowledgeLifecycle_IT.test.ts` uses the same opt-in and guard. It publishes, checks
+out, retires, republishes and recalls test articles, and deletes them. The platform does not allow article
+approvals to be deleted, so each run leaves one cancelled `sysapproval_approver` row.
+
 ### The guard
 
 `test/integration/sn/flow/authoring/guard.ts` decides whether a suite may run.

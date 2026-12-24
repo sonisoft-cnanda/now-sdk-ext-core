@@ -108,6 +108,7 @@ export * from './sn/flow/FlowVersions.js';
 export * from './sn/flow/FlowWhy.js';
 export * from './sn/health/HealthModels.js';
 export * from './sn/health/InstanceHealth.js';
+export * from './sn/knowledge/KnowledgeLifecycle.js';
 export * from './sn/knowledge/KnowledgeManager.js';
 export * from './sn/knowledge/KnowledgeModels.js';
 export * from './sn/metadata/ChoiceWriter.js';
