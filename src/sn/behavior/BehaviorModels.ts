@@ -4,6 +4,12 @@ export const BEHAVIOR_CATEGORIES = ['business_rules', 'ui_actions', 'client_scri
 /** A table behavior category. */
 export type BehaviorCategory = typeof BEHAVIOR_CATEGORIES[number];
 
+/**
+ * The stored values of a business rule's `when`. A display rule is stored as `before_display`; `async` is the
+ * deprecated form that older rules still carry.
+ */
+export const BUSINESS_RULE_WHEN = ['before', 'after', 'async', 'async_always', 'before_display'] as const;
+
 /** Artifact kinds accepted by batched detail retrieval. */
 export type BehaviorKind = BehaviorCategory | 'subflow' | 'action' | 'script_include' | 'decision_table';
 
@@ -42,7 +48,7 @@ export interface TableBehaviorOptions extends BehaviorDetailOptions {
     /**
      * Business rules only: the ones that run at these points, by the stored value of `when`: `before`, `after`,
      * `async_always` (async), `before_display` (display), and the deprecated `async` that older rules still carry.
-     * Other kinds are not filtered by it.
+     * Any other value is refused. Other kinds are not filtered by it.
      */
     when?: string[];
     sysIds?: string[];

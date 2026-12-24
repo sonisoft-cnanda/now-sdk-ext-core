@@ -256,6 +256,41 @@ describe('TaskOperations - Unit Tests', () => {
             expect(mockRequestHandler.put).not.toHaveBeenCalled();
         });
 
+        /** An instance that ignores case, and answers in windows with the total. */
+        const windows = (records: object[]) => {
+            mockRequestHandler.get.mockImplementation((async (request: { query: Record<string, number> }) => {
+                const { sysparm_limit: limit, sysparm_offset: offset = 0 } = request.query;
+                return { ...createMockResponse(records.slice(offset, offset + limit)), headers: { 'x-total-count': String(records.length) } };
+            }) as never);
+        };
+        const others = (count: number) => Array.from({ length: count }, (_unused, index) => ({ sys_id: `d${String(index).padStart(31, '0')}`, name: 'service desk' }));
+
+        it('sees a second group of the same name after any number that differ only by case', async () => {
+            windows([{ sys_id: GROUP_ID, name: 'Service Desk' }, ...others(150), { sys_id: 'e'.repeat(32), name: 'Service Desk' }]);
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' }))
+                .rejects.toThrow(`2 groups have the name "Service Desk": ${GROUP_ID}, ${'e'.repeat(32)}.`);
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('refuses, rather than guess, when 1000 records did not settle the name', async () => {
+            windows([{ sys_id: GROUP_ID, name: 'Service Desk' }, ...others(1200)]);
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' })).rejects.toThrow('More than 1000 groups match the name "Service Desk"');
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('takes a sys_id over names equal to it, wherever it comes, and lists only a few of many', async () => {
+            const given = 'f'.repeat(32);
+            const same = others(120).map(group => ({ ...group, name: given }));
+            windows([...same, { sys_id: given, name: 'Network' }]);
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assignment_group: given }));
+            await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: given });
+            expect(JSON.stringify(mockRequestHandler.put.mock.calls[0])).toContain(`"assignment_group":"${given}"`);
+            windows(same);
+            const error = await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: given }).catch(e => e);
+            expect(error.message).toContain('120 groups have the name');
+            expect(error.message.match(/d0{20}/g)).toHaveLength(5);
+        });
+
         it('refuses a name two groups share, and one the instance matched loosely', async () => {
             directory(undefined, [{ sys_id: GROUP_ID, name: 'Service Desk' }, { sys_id: 'c'.repeat(32), name: 'Service Desk' }]);
             await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' }))

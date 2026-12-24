@@ -34,7 +34,6 @@ export interface TableDisplayField {
     source: 'dictionary' | 'override';
 }
 
-/** What to resolve beyond the table and its ancestors. Each costs one or two requests. */
 /** A table found by a search on names and labels. */
 export interface TableMatch extends TableRef {
     /** The table it extends, by name and label. Absent for a table that extends nothing. */
@@ -63,6 +62,7 @@ export interface TableSearchResult {
     truncated: boolean;
 }
 
+/** What to resolve beyond the table and its ancestors. Each costs one or two requests. */
 export interface TableHierarchyOptions {
     /** Direct child tables. Default true. */
     children?: boolean;

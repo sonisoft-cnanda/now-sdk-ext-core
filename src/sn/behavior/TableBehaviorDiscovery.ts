@@ -10,7 +10,7 @@ import { gatedRead } from '../table/internal/RequestGate';
 import { TableReader } from '../table/internal/TableReader';
 import { isTableReadError } from '../table/TableReadError';
 import {
-    BEHAVIOR_CATEGORIES, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
+    BEHAVIOR_CATEGORIES, BUSINESS_RULE_WHEN, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
     BehaviorDependency, BehaviorDetail, BehaviorDetailOptions, BehaviorDetailsResult,
     BehaviorItem, BehaviorKind, BehaviorReference, BehaviorRelatedRecord, BehaviorWarning,
     TableBehaviorOptions, TableBehaviorResult
@@ -70,13 +70,17 @@ const bool = (value: unknown): boolean | undefined => ['true', '1'].includes(str
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const key = (ref: BehaviorReference): string => `${ref.kind}:${ref.sourceTable}:${ref.sysId}`;
 
-/** The options that can be refused without asking the instance: refused before anything is read. */
-function checkOptions(options: TableBehaviorOptions, limit: number): void {
+/** The table and options that can be refused without asking the instance: refused before anything is read. */
+function checkOptions(table: string, options: TableBehaviorOptions): void {
+    if (table.length > 160 || !TABLE_NAME.test(table)) throw new Error('Invalid table name.');
+    const categories = options.categories ?? BEHAVIOR_CATEGORIES;
+    if (!categories.length || categories.some(value => !BEHAVIOR_CATEGORIES.includes(value))) throw new Error('Select at least one valid behavior category.');
+    const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer from 1 to 200.');
     if (options.name && (options.name.length > 128 || /[\^\r\n]/.test(options.name))) throw new Error('name must be at most 128 characters and cannot contain encoded-query operators.');
     if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !RECORD_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
-    if (options.when && (!options.when.length || options.when.length > 10 || options.when.some(value => !/^[a-z_]{1,32}$/.test(value)))) {
-        throw new Error('when must list 1 to 10 values of sys_script.when, for example before, after, async_always or display.');
+    if (options.when && (!options.when.length || options.when.length > 10 || options.when.some(value => !(BUSINESS_RULE_WHEN as readonly string[]).includes(value)))) {
+        throw new Error(`when must list 1 to 10 values of sys_script.when, as stored: ${BUSINESS_RULE_WHEN.join(', ')}. A display rule is before_display.`);
     }
 }
 
@@ -108,18 +112,15 @@ export class TableBehaviorDiscovery {
 
     /** Discover active, applicable configuration; request optional detail without an extra call. */
     public async discoverTableBehavior(table: string, options: TableBehaviorOptions = {}): Promise<TableBehaviorResult> {
-        let reader = this._reader;
-        // An invalid table name is refused by discover() below, before anything is read; so are invalid options.
-        if (!reader && table.length <= 160 && TABLE_NAME.test(table)) {
-            checkOptions(options, options.limit ?? 50);
-            // On its own, discovery checked the columns of each metadata table one lookup at a time: two or three
-            // requests per table, for twenty tables. A table profile reads them ahead in one batch through the
-            // reader it shares; a caller without one now gets a reader for this call and the same read-ahead.
-            reader = new TableReader(this._instance);
-            const categories = [...new Set(options.categories ?? BEHAVIOR_CATEGORIES)].filter(category => BEHAVIOR_CATEGORIES.includes(category));
-            if (categories.length) await reader.prime(TableBehaviorDiscovery.sourceTables(categories, { includeInactive: options.includeInactive }));
-        }
-        return new Reader(this._instance, options, reader).discover(table, options);
+        const own = this._reader === undefined ? new TableReader(this._instance) : undefined;
+        // Everything that can be refused is, before the first read: the Reader checks the options it takes.
+        const reader = new Reader(this._instance, options, this._reader ?? own);
+        reader.check(table, options);
+        // On its own, discovery checked the columns of each metadata table one lookup at a time: two or three
+        // requests per table, for twenty tables. A table profile reads them ahead in one batch through the
+        // reader it shares; a caller without one now gets a reader for this call and the same read-ahead.
+        if (own) await own.prime(TableBehaviorDiscovery.sourceTables([...new Set(options.categories ?? BEHAVIOR_CATEGORIES)], { includeInactive: options.includeInactive }));
+        return reader.discover(table, options);
     }
 
     /** Retrieve up to 50 known artifacts without scanning a table's behavior inventory. */
@@ -163,18 +164,21 @@ class Reader {
         return this._flowManager;
     }
 
+    /** Refuses what can be refused without a read: call it before `discover`. */
+    check(table: string, options: TableBehaviorOptions): void {
+        checkOptions(table, options);
+        for (const category of new Set(options.categories ?? BEHAVIOR_CATEGORIES)) this._cursor(options.cursors?.[category], this._signature(table, category, options));
+    }
+
     async discover(table: string, options: TableBehaviorOptions): Promise<TableBehaviorResult> {
-        if (table.length > 160 || !TABLE_NAME.test(table)) throw new Error('Invalid table name.');
         const categories = [...new Set(options.categories ?? BEHAVIOR_CATEGORIES)];
-        if (!categories.length || categories.some(value => !BEHAVIOR_CATEGORIES.includes(value))) throw new Error('Select at least one valid behavior category.');
         const limit = options.limit ?? 50;
-        checkOptions(options, limit);
         const hierarchy = await this._hierarchy(table);
         const metadataTables = categories.flatMap(category => SOURCES[category]).filter(source => source.table !== 'sys_hub_trigger_instance_v2' || options.includeInactive).map(source => source.table);
         for (let index = 0; index < metadataTables.length; index += 4) await Promise.allSettled(metadataTables.slice(index, index + 4).map(source => this._fields(source)));
         const result: TableBehaviorResult = { table, ancestors: hierarchy.slice(1), requestedDetails: this._details, categories: [], dependencies: [], warnings: [], visibility: 'accessible_configuration' };
         for (const category of categories) {
-            const signature = createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), ...(options.when?.length ? { when: [...new Set(options.when)].sort() } : {}), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
+            const signature = this._signature(table, category, options);
             const cursor = this._cursor(options.cursors?.[category], signature);
             const section: BehaviorCategoryResult = { category, status: 'complete', items: [], warnings: [] };
             result.categories.push(section);
@@ -434,6 +438,11 @@ class Reader {
         if (clean instanceof Error && /401|authentication|unauthorized|session|csrf|token|stale|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|fetch failed|No response|Body not XML/i.test(clean.message)) throw clean;
         if (clean instanceof ReadFailure) return clean.warning;
         return { code: 'request_failed', message: `Read failed${sourceTable ? ` for ${sourceTable}` : ''}. Check connection and metadata access.`, sourceTable };
+    }
+
+    /** What a cursor is good for: the same table, category and filters. */
+    private _signature(table: string, category: BehaviorCategory, options: TableBehaviorOptions): string {
+        return createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), ...(options.when?.length ? { when: [...new Set(options.when)].sort() } : {}), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
     }
 
     private _cursor(value: string | undefined, signature: string): Cursor {

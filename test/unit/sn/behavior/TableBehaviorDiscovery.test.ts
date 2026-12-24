@@ -162,18 +162,35 @@ describe('TableBehaviorDiscovery', () => {
         rows.sys_script = [
             { sys_id: id(1), collection: 'incident', name: 'Before', active: 'true', when: 'before' },
             { sys_id: id(2), collection: 'incident', name: 'After', active: 'true', when: 'after' },
-            { sys_id: id(3), collection: 'incident', name: 'Display', active: 'true', when: 'display' }
+            { sys_id: id(3), collection: 'incident', name: 'Display', active: 'true', when: 'before_display' }
         ];
         rows.sys_ui_action = [{ sys_id: id(4), table: 'incident', name: 'Resolve', active: 'true' }];
-        const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules', 'ui_actions'], when: ['before', 'display'] });
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules', 'ui_actions'], when: ['before', 'before_display'] });
         expect(result.categories[0].items.map(item => item.name)).toEqual(['Before', 'Display']);
         expect(result.categories[1].items).toHaveLength(1);
-        expect(calls.find(call => call.table === 'sys_script')?.query).toContain('^whenINbefore,display');
+        expect(calls.find(call => call.table === 'sys_script')?.query).toContain('^whenINbefore,before_display');
         expect(calls.find(call => call.table === 'sys_ui_action')?.query).not.toContain('when');
     });
 
-    it.each([[[]], [['before^ORactive=false']], [['Before']], [Array.from({ length: 11 }, () => 'after')]])('refuses when %j before anything is read', async when => {
+    it.each([[[]], [['before^ORactive=false']], [['Before']], [['display']], [['before', 'afer']], [Array.from({ length: 11 }, () => 'after')]])('refuses when %j before anything is read', async when => {
         await expect(discovery.discoverTableBehavior('incident', { categories: ['business_rules'], when })).rejects.toThrow('when must list 1 to 10 values');
+        expect(calls).toHaveLength(0);
+    });
+
+    it('names the stored values of when, and accepts each of them', async () => {
+        await expect(discovery.discoverTableBehavior('incident', { when: ['display'] })).rejects.toThrow('before, after, async, async_always, before_display. A display rule is before_display.');
+        await expect(discovery.discoverTableBehavior('incident', { categories: ['business_rules'], when: ['before', 'after', 'async', 'async_always', 'before_display'] })).resolves.toBeDefined();
+    });
+
+    it.each([
+        ['maxBytes', { maxBytes: 100 }, 'maxBytes must be'],
+        ['dependencyDepth without dependencies', { dependencyDepth: 1 as const }, 'dependencyDepth requires dependencies'],
+        ['an unknown detail', { details: ['bodies' as never] }, 'Unknown behavior detail'],
+        ['an unknown category among valid ones', { categories: ['business_rules', 'acls' as never] }, 'Select at least one valid behavior category'],
+        ['no category', { categories: [] }, 'Select at least one valid behavior category'],
+        ['a cursor of another query', { cursors: { flows: 'e30' } }, 'Invalid cursor']
+    ])('refuses %s before anything is read', async (_what, options, message) => {
+        await expect(discovery.discoverTableBehavior('incident', options)).rejects.toThrow(message);
         expect(calls).toHaveLength(0);
     });
 
