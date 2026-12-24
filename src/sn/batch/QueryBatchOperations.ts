@@ -5,6 +5,7 @@ import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { IHttpResponse } from "../../comm/http/IHttpResponse";
 import { HTTPRequest } from "../../comm/http/HTTPRequest";
 import { AggregateQuery } from "../aggregate/AggregateQuery";
+import { isPolicyRefusal } from "../../policy/PolicyRefusal";
 import { DeleteCascadePreview } from "./DeleteCascadePreview";
 import {
     QueryUpdateOptions,
@@ -217,12 +218,13 @@ export class QueryBatchOperations {
         };
     }
 
-    /** The preview, or why there is none: it never fails the dry run it belongs to. */
+    /** The preview, or why there is none: that does not fail the dry run it belongs to, except for a refusal by policy. */
     private async _previewCascade(table: string, query: string): Promise<Pick<QueryDeleteResult, 'cascade' | 'cascadeError'>> {
         try {
             const expectedCount = await new AggregateQuery(this._instance).count({ table, query });
             return { cascade: await new DeleteCascadePreview(this._instance).preview({ table, query, expectedCount }) };
         } catch (err: unknown) {
+            if (isPolicyRefusal(err)) throw err;
             return { cascadeError: err instanceof Error ? err.message : 'unknown error' };
         }
     }

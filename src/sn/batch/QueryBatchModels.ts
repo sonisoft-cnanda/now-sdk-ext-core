@@ -57,7 +57,7 @@ export interface QueryDeleteOptions {
 
     /**
      * In a dry run, also show what the delete would cascade to (`DeleteCascadePreview`). Creates and removes a preview job,
-     * so it needs `write`. Ignored with `confirm`, and when nothing matches. Default false.
+     * so it needs `write`, and is refused without it. Ignored with `confirm`, and when nothing matches. Default false.
      */
     previewCascade?: boolean;
 

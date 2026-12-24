@@ -87,6 +87,10 @@ describe('queryDelete with previewCascade', () => {
         expect(result).toMatchObject({ success: true, matchCount: 2, cascadeError: expect.stringContaining('empty preview') });
         expect(result.cascade).toBeUndefined();
     });
+    it('a refusal by policy is not hidden in the result', async () => {
+        create.mockRejectedValue(refusalFor('write', 'test'));
+        expect(isPolicyRefusal(await dryRun({ previewCascade: true }).catch((e: unknown) => e))).toBe(true);
+    });
     it('does nothing more without the option or without a match', async () => {
         expect(await dryRun()).not.toHaveProperty('cascade');
         tables['incident'] = [];

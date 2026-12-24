@@ -20,8 +20,8 @@ the result says why. Pass the record's own class (`incident`, not `task`).
 - `undeleteWithRelated` works only when the delete recorded its cascade. A delete by server-side script does
   (background script, business rule, form or list); a delete through the Table API does not, and the platform purges
   the recording after some days. `deleteRecovery.recoverable` in the list says whether it can be tried.
-- Both report success only after reading the record back. `undeleteWithRelated` also needs nothing left pending; every
-  failure after it started is a `RollbackOutcomeUnknownError` that names what to check.
+- Both report success only after reading the record back. `undeleteWithRelated` also needs nothing left pending. A
+  restore that ran but is not proven is a `RollbackOutcomeUnknownError` that names what to check.
 - A restore is an insert, so business rules run. The platform removes the deletion's entry afterwards.
 - `findDeleted` returns the deleted record's application (`scope`) but never its field values.
 

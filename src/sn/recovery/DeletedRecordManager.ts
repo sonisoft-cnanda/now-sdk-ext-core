@@ -98,7 +98,8 @@ export class DeletedRecordManager {
      * Needs `execute` and `write`.
      *
      * @param entry From {@link findDeleted}
-     * @throws Error that says whether nothing was restored or the outcome is unknown; `ScriptStoppedError` when stopped
+     * @throws Error when it is refused and nothing was changed; `RollbackOutcomeUnknownError` when it ran but is not proven;
+     *         `ScriptStoppedError` when stopped
      */
     public async undelete(entry: DeletedRecordAuditEntry, options: UndeleteOptions = {}): Promise<UndeleteResult> {
         const { table, documentKey } = entry;
@@ -124,16 +125,17 @@ export class DeletedRecordManager {
         const answer = run.status === "ok" ? run.envelope : undefined;
         if (answer?.refusal) throw new Error(`${table} ${documentKey} was not restored: ${answer.refusal}. Nothing was changed.`);
         // The script cannot tell whether the undelete worked, so only the read-back decides.
+        const unproven = (problem: string, cause?: unknown): RollbackOutcomeUnknownError =>
+            new RollbackOutcomeUnknownError({ problem, checkTable: table, checkSysId: documentKey }, { cause });
         let back: boolean;
         try {
             back = await this._reader.exists(table, documentKey);
         } catch (error) {
-            throw new Error(`The restore of ${table} ${documentKey} ran but the record could not be read back. Look for it before trying again.`, { cause: error });
+            throw unproven(`The restore of ${table} ${documentKey} ran but the record could not be read back.`, error);
         }
         if (!back) {
             const why = answer?.error ?? run.raw.platformError;
-            throw new Error((answer ? `${table} ${documentKey} is still not there after the restore ran` : `The restore of ${table} ${documentKey} gave no readable answer, so its outcome is unknown`) +
-                `${why ? ` (${why})` : ""}. Look at the record and at sys_audit_delete ${entry.sysId} before trying again.`);
+            throw unproven((answer ? `${table} ${documentKey} is not there after the restore ran` : `The restore of ${table} ${documentKey} gave no readable answer`) + `${why ? ` (${why})` : ""}.`);
         }
         return {
             restored: true, table, sysId: documentKey, displayValue: entry.displayValue, auditDeleteSysId: entry.sysId, deletedOn: entry.deletedOn,
