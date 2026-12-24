@@ -2,13 +2,13 @@ import { checkRequirement } from "../../../policy/Policy";
 import { policyRefusal } from "../../../policy/PolicyRefusal";
 import type { Verb } from "../../../policy/PolicyTypes";
 import { decodeScriptOutput } from "../../../util/ScriptOutput";
-import { BackgroundScriptExecutor, type BackgroundScriptExecutionResult } from "../../BackgroundScriptExecutor";
+import { BackgroundScriptExecutor, type BackgroundScriptExecutionResult, type BackgroundScriptRunOptions } from "../../BackgroundScriptExecutor";
 import type { ServiceNowInstance } from "../../ServiceNowInstance";
 
 const MARKER = /^[A-Z][A-Z0-9_]{3,40}:$/;
 
 /** What {@link MarkerScriptRunner.run} sends. */
-export interface MarkerScriptOptions {
+export interface MarkerScriptOptions extends Pick<BackgroundScriptRunOptions, "recordForRollback" | "timeoutMs" | "signal"> {
     /** The complete script that will be sent. Embed values with {@link MarkerScriptRunner.literal} before calling. */
     script: string;
     /** Literal marker the script prints before its JSON, for example `NEX_SLA_WHY:`. */
@@ -27,6 +27,8 @@ export interface MarkerScriptResult<T> {
     status: MarkerScriptStatus;
     /** Parsed JSON of the last marker line; undefined unless `status` is `ok`. Its shape is not checked. */
     envelope?: T;
+    /** The run's `sys_script_execution_history` sys_id, when the page links one. */
+    executionId?: string;
     raw: BackgroundScriptExecutionResult;
 }
 
@@ -43,10 +45,10 @@ export class MarkerScriptRunner {
     /**
      * Run the script and read its last marker line.
      *
-     * @throws Error for invalid options (nothing is sent); policy refusals and `ScriptScopeError` unchanged.
+     * @throws Error for invalid options (nothing is sent); policy refusals, `ScriptScopeError` and `ScriptStoppedError` unchanged.
      */
     public async run<T>(options: MarkerScriptOptions): Promise<MarkerScriptResult<T>> {
-        const { script, marker, scope = "global", declaredVerbs = [] } = options;
+        const { script, marker, scope = "global", declaredVerbs = [], recordForRollback, timeoutMs, signal } = options;
         if (typeof script !== "string" || !script.trim()) throw new Error("script must be a non-empty string");
         if (!MARKER.test(marker)) throw new Error("marker must be upper case letters, digits and _, 4 to 41 long, then a colon");
         if (!script.includes(marker)) throw new Error(`the script never prints its marker ${marker}`);
@@ -55,8 +57,8 @@ export class MarkerScriptRunner {
             const decision = checkRequirement({ verbs: ["execute", ...declaredVerbs.filter(verb => verb !== "execute")], target: "instance" });
             if (!decision.allowed) throw policyRefusal(decision);
         }
-        const raw = await new BackgroundScriptExecutor(this._instance, scope).executeScript(script, scope, this._instance);
-        return { ...MarkerScriptRunner.extract<T>(raw, marker), raw };
+        const raw = await new BackgroundScriptExecutor(this._instance, scope).executeScript(script, scope, this._instance, { recordForRollback, timeoutMs, signal });
+        return { ...MarkerScriptRunner.extract<T>(raw, marker), ...(raw.executionHistoryId ? { executionId: raw.executionHistoryId } : {}), raw };
     }
 
     /** Find and parse the last marker line of an executor result. Pure. */

@@ -186,6 +186,7 @@ try {
 - [ATF Test Executor](./ATFTestExecutor.md) - Automated test execution
 - [Flow Definitions](./FlowDefinitions.md) - Read flow, subflow and action definitions as JSON
 - [Flow Authoring](./FlowAuthoring.md) - Create, edit, export, publish, test, copy and delete flows from a manifest; custom actions; why a flow ran
+- [Background Scripts](./BackgroundScripts.md) - Record a run for rollback, and cancel it on the instance when it is stopped
 - [Knowledge Article Lifecycle](./KnowledgeLifecycle.md) - Publish, retire, republish, recall and check out articles through the knowledge base's own flows and approvals
 - [Table Behavior Discovery](./TableBehaviorDiscovery.md) - Table automation, field requirements, batched details and bounded dependencies
 - [Workflow Manager](./WorkflowManager.md) - Check out, edit, add activities to and publish legacy workflows

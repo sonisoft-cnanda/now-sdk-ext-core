@@ -39,7 +39,7 @@ describe('publishArticle', () => {
         await manager.publishArticle(ID);
         expect(put).not.toHaveBeenCalled();
         expect(sent().script).toContain('new global.KnowledgeUIAction().publish(gr)');
-        expect(sent().declaredVerbs).toEqual(['write']);
+        expect(sent()).toMatchObject({ declaredVerbs: ['write'], recordForRollback: true });
     });
     it('returns an article sent for review instead of throwing', async () => {
         get.mockResolvedValueOnce({ status: 200, bodyObject: { result: [row('draft')] } } as never).mockResolvedValueOnce({ status: 200, bodyObject: { result: [row('review')] } } as never);
@@ -75,6 +75,7 @@ describe('runLifecycle and previewLifecycle', () => {
         const preview = await manager.previewLifecycle('publish', ID);
         expect(preview).toMatchObject({ allowed: true, refusal: null, process: { type: 'flow', name: 'Approval' } });
         expect(sent().declaredVerbs).toBeUndefined();
+        expect(sent().recordForRollback).toBeUndefined();
         expect(sent().script).not.toContain('.publish(gr)');
     });
     it('finds the latest version of a number, and refuses an ambiguous one', async () => {

@@ -64,6 +64,8 @@ export interface KnowledgeLifecycleResult extends KnowledgeLifecyclePreview {
     /** Checkout only: the draft version it made. */
     newVersion?: ArticleSnapshot;
     error?: string;
+    /** `sys_script_execution_history` sys_id of the run, which was recorded for rollback. Absent when nothing ran. */
+    executionId?: string;
 }
 
 /** Options of the lifecycle methods. */

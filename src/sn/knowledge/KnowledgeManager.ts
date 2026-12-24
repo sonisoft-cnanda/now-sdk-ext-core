@@ -449,7 +449,8 @@ export class KnowledgeManager {
         const { article, refusal } = await this._lifecycleTarget(action, numberOrSysId, options);
         if (refusal) return { action, user: '', article, allowed: false, refusal, status: 'refused', ok: false, after: null };
         this._logger.info(`Knowledge ${action}: ${article.number} (${article.sysId})`);
-        return lifecycleResult(action, await this._lifecycleScript(action, article.sysId, true, options));
+        const facts = await this._lifecycleScript(action, article.sysId, true, options);
+        return { ...lifecycleResult(action, facts), ...(facts.executionId ? { executionId: facts.executionId } : {}) };
     }
 
     /** Validate the request and find the one version it is about. Reads only. */
@@ -480,9 +481,9 @@ export class KnowledgeManager {
         return { article, refusal: refuseState(action, article.state) };
     }
 
-    private async _lifecycleScript(action: KnowledgeLifecycleAction, sysId: string, act: boolean, options: KnowledgeLifecycleOptions): Promise<KnowledgeLifecycleEnvelope> {
+    private async _lifecycleScript(action: KnowledgeLifecycleAction, sysId: string, act: boolean, options: KnowledgeLifecycleOptions): Promise<KnowledgeLifecycleEnvelope & { executionId?: string }> {
         const result = await new MarkerScriptRunner(this._instance).run<KnowledgeLifecycleEnvelope>({
-            script: buildLifecycleScript(action, sysId, act, options), marker: KNOWLEDGE_LIFECYCLE_MARKER, ...(act ? { declaredVerbs: ['write' as const] } : {})
+            script: buildLifecycleScript(action, sysId, act, options), marker: KNOWLEDGE_LIFECYCLE_MARKER, ...(act ? { declaredVerbs: ['write' as const], recordForRollback: true } : {})
         });
         if (result.status !== 'ok' || !isLifecycleEnvelope(result.envelope, sysId)) {
             throw new Error(act
@@ -490,6 +491,6 @@ export class KnowledgeManager {
                 : `The ${action} check gave no readable answer. Nothing was changed.`);
         }
         if (!result.envelope.found) throw new Error(`Article '${sysId}' not found`);
-        return result.envelope;
+        return { ...result.envelope, executionId: result.executionId };
     }
 }

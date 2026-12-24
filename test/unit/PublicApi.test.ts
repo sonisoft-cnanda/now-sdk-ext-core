@@ -195,6 +195,11 @@ function exportedNames(): string[] {
         expect(names).toContain('FlowActionResult');
     });
 
+    it('exports the script run options, stop error and canceller', () => {
+        const names = exportedNames();
+        for (const name of ['BackgroundScriptRunOptions', 'ScriptStoppedError', 'isScriptStoppedError', 'OwnTransactionCanceller', 'detectPlatformScriptError', 'isCancelledByPlatform']) expect(names).toContain(name);
+    });
+
     it('exports the knowledge lifecycle types and keeps the script helper internal', () => {
         const names = exportedNames();
         for (const name of ['KnowledgeManager', 'KnowledgeLifecycleAction', 'KnowledgeLifecycleResult', 'KnowledgeLifecyclePreview']) expect(names).toContain(name);

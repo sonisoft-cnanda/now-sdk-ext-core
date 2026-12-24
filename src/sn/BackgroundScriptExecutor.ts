@@ -22,6 +22,30 @@ import { CSRFTokenHelper } from "../util/CSRFTokenHelper";
 import { TableAPIRequest } from "../comm/http/TableAPIRequest";
 import { SessionManager } from "../comm/http/SessionManager";
 import { ScriptScopeError, ScriptScopeMatch, isScriptScopeError } from "../exception/ScriptScopeError";
+import { ScriptStoppedError, isScriptStoppedError } from "../exception/ScriptStoppedError";
+import { OwnTransactionCanceller } from "./transaction/OwnTransactionCanceller";
+import { decodeScriptOutput } from "../util/ScriptOutput";
+
+const EXECUTION_LINK = /sys_script_execution_history\.do\?sys_id=([0-9a-f]{32})/;
+const PLATFORM_ERROR = /^(?:Script execution error:|Script compilation error:|Javascript compiler exception:|KittyScript validation failed\b|Evaluator\.evaluateString\(\) problem:|Evaluator: (?:com|org)\.[\w.$]*(?:Error|Exception)\b)/;
+const DEFAULT_CANCEL_WAIT_MS = 15_000;
+
+/**
+ * The platform's own error line in a script's output, or null. Only at the start of a line: a line the script printed
+ * starts with `*** Script: `, so a printed message that mentions an error is not one. Pure.
+ */
+export function detectPlatformScriptError(output: string): string | null {
+    for (const line of String(output ?? "").split("\n")) {
+        const text = decodeScriptOutput(line);
+        if (PLATFORM_ERROR.test(text)) return text.slice(0, 1000);
+    }
+    return null;
+}
+
+/** Whether the whole output is the platform's "Transaction cancelled" line: a quota or a cancel ended the script. Pure. */
+export function isCancelledByPlatform(output: string): boolean {
+    return /^Transaction cancelled\b[^\n]*$/.test(decodeScriptOutput(String(output ?? "")));
+}
 
 
 export class BackgroundScriptExecutor {
@@ -70,9 +94,18 @@ export class BackgroundScriptExecutor {
         throw policyRefusal({ ...decision, remediation: detail });
     }
 
-    /** @returns what this script needs, for the HTTP layer to agree with. */
-
-    public async executeScript(script: string, scope: string = this.scope, instance:ServiceNowInstance = this.instance): Promise<BackgroundScriptExecutionResult> {
+    /**
+     * Run a script on Scripts - Background and wait for its output.
+     *
+     * With `timeoutMs` or `signal`, a script that is stopped is also cancelled on the instance; without them it is waited
+     * for however long it takes. The result's `platformError` and `cancelledByPlatform` report a script that failed or was
+     * ended by the platform: neither throws.
+     *
+     * @throws {@link ScriptStoppedError} when stopped by `timeoutMs` or `signal`; its `cancel.status` says whether the
+     *         script is known to have ended. Nothing is sent for a signal that is already aborted.
+     */
+    public async executeScript(script: string, scope: string = this.scope, instance:ServiceNowInstance = this.instance,
+        options: BackgroundScriptRunOptions = {}): Promise<BackgroundScriptExecutionResult> {
         if (!instance || !(instance instanceof ServiceNowInstance)) {
             throw new Error("instance must be a ServiceNowInstance");
         }
@@ -82,10 +115,22 @@ export class BackgroundScriptExecutor {
         if (!script || typeof script != "string") {
             throw new Error("script must be a string");
         }
+        this._validateRunOptions(options);
+        this._throwIfAborted(options.signal);
 
         const scriptRequirement = this.assertScriptPermitted(script);
 
-        for (let attempt = 1; ; attempt++) {
+        // A second time only when the first was refused for a stale token; see _sendScript.
+        return await this._sendScript(script, scope, instance, options, scriptRequirement, true)
+            ?? await this._sendScript(script, scope, instance, options, scriptRequirement, false);
+    }
+
+    /**
+     * One attempt. Undefined when `retryStaleToken` and the instance refused the CSRF token because the session was renewed
+     * after it was read: the script did not run, so it is safe to send once more.
+     */
+    private async _sendScript(script: string, scope: string, instance: ServiceNowInstance, options: BackgroundScriptRunOptions,
+        scriptRequirement: Requirement, retryStaleToken: boolean): Promise<BackgroundScriptExecutionResult | undefined> {
         try {
            const gck:string =  await this.getBackgroundScriptCSRFToken();
            // After the read: the read itself can log in or renew, and the token belongs to the session it ended up in.
@@ -105,8 +150,10 @@ export class BackgroundScriptExecutor {
            fd.append("sysparm_ck", gck);
            fd.append("runscript",  "Run script");
            fd.append("sys_scope", resolvedScopeId);
-           fd.append("record_for_rollback", "off");
-           fd.append("quota_managed_transaction", "off");
+           fd.append("record_for_rollback", options.recordForRollback ? "on" : "off");
+           fd.append("quota_managed_transaction", options.quotaManagedTransaction ? "on" : "off");
+           if (options.sandbox) fd.append("sandbox", "on");
+           if (options.scriptlet) fd.append("scriptlet", "on");
         
 
            
@@ -123,23 +170,21 @@ export class BackgroundScriptExecutor {
                 requires: scriptRequirement
             };
             this._logger.debug("Execute Background Script Request.", {request:request, formData:fd})
-            const response: IHttpResponse<string> = await this.snRequest.post<string>(request);
+            this._throwIfAborted(options.signal);
+            const response: IHttpResponse<string> = await this._untilStopped(this.snRequest.post<string>(request), options, instance);
             if (response.status == 200) {
                 const bodyXml:string = response?.data;
                 if(bodyXml){
                     // The instance's refusal arrives as HTTP 200 with this bare body.
                     // Parsed, it would look like a script that ran and printed nothing.
                     if (typeof bodyXml === "string" && bodyXml.trim().toLowerCase() === "not authorized") {
-                        // The CSRF token belongs to the session it was read in. If the session was renewed since then, the
-                        // instance refused a stale token and ran nothing, so sending the script once more is safe.
-                        if (attempt === 1 && this._currentSession() !== session) continue;
+                        if (retryStaleToken && this._currentSession() !== session) return undefined;
                         throw new Error(
                             `The instance answered "not authorized" and did not run the script (scope '${scope}'). ` +
                             `Scripts - Background refuses scopes it cannot run in, and users without the rights to use it.`
                         );
                     }
-                    const resultObj:BackgroundScriptExecutionResult = this.parseScriptResult(bodyXml);
-                    return resultObj;
+                    return this._withRollbackRequest(this.parseScriptResult(bodyXml), options);
                 }else{
                     throw new Error("Body not XML String");
                 }
@@ -150,18 +195,90 @@ export class BackgroundScriptExecutor {
         } catch (error) {
             // Unwrapped, so consumers can recognise it and show its remediation; its
             // message already says what went wrong and what to do.
-            if (isScriptScopeError(error)) {
+            if (isScriptScopeError(error) || isScriptStoppedError(error)) {
                 throw error;
             }
             const err:Error = error as Error;
             throw new Error(`Error executing script: ${err.message}`, { cause: error });
-        }
         }
     }
 
     /** The user session scripts are sent in; it is replaced when the login is renewed. */
     private _currentSession(): unknown {
         return this.snRequest.auth?.getSession?.();
+    }
+
+    private _validateRunOptions(options: BackgroundScriptRunOptions): void {
+        for (const name of ["recordForRollback", "quotaManagedTransaction", "sandbox", "scriptlet"] as const) {
+            if (options[name] !== undefined && typeof options[name] !== "boolean") throw new Error(`${name} must be a boolean`);
+        }
+        const whole = (name: "timeoutMs" | "cancelWaitMs", min: number, max: number): void => {
+            const value = options[name];
+            if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) throw new Error(`${name} must be a whole number from ${min} to ${max}`);
+        };
+        whole("timeoutMs", 1000, 14_400_000);
+        whole("cancelWaitMs", 0, 60_000);
+    }
+
+    private _throwIfAborted(signal: AbortSignal | undefined): void {
+        if (signal?.aborted) throw new Error("The signal was already aborted: nothing was sent and the script did not run.");
+    }
+
+    private _withRollbackRequest(result: BackgroundScriptExecutionResult, options: BackgroundScriptRunOptions): BackgroundScriptExecutionResult {
+        // A sandbox run cannot write, so the platform records nothing for it.
+        return { ...result, rollbackRequested: options.recordForRollback === true && options.sandbox !== true };
+    }
+
+    /**
+     * The script's response, or a ScriptStoppedError once the caller stopped waiting. The abandoned request itself cannot be
+     * aborted; the script is cancelled through a second request in the same session, and only the first one ending with the
+     * platform's cancellation line proves it.
+     */
+    private async _untilStopped(run: Promise<IHttpResponse<string>>, options: BackgroundScriptRunOptions, instance: ServiceNowInstance): Promise<IHttpResponse<string>> {
+        const { timeoutMs, signal, cancelWaitMs = DEFAULT_CANCEL_WAIT_MS } = options;
+        if (timeoutMs === undefined && !signal) return run;
+
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        const stopped = new Promise<"timeout" | "interrupt">(resolve => {
+            if (timeoutMs !== undefined) timer = setTimeout(() => resolve("timeout"), timeoutMs);
+            if (signal) {
+                onAbort = () => resolve("interrupt");
+                signal.addEventListener("abort", onAbort, { once: true });
+            }
+        });
+        let reason: "timeout" | "interrupt";
+        try {
+            const first = await Promise.race([run.then(response => ({ response })), stopped.then(why => ({ why }))]);
+            if ("response" in first) return first.response;
+            reason = first.why;
+        } finally {
+            clearTimeout(timer);
+            if (onAbort) signal.removeEventListener("abort", onAbort);
+        }
+
+        // Settles whatever happens next, so a late failure of the abandoned request is never an unhandled rejection.
+        const settled = run.then(response => response, () => undefined);
+        this._logger.warn(`Stopped waiting for a background script (${reason}); cancelling it on the instance`);
+        const cancel = await new OwnTransactionCanceller(instance).cancel();
+        let wait: ReturnType<typeof setTimeout> | undefined;
+        const response = await Promise.race([settled, new Promise<undefined>(resolve => { wait = setTimeout(() => resolve(undefined), cancelWaitMs); })]);
+        clearTimeout(wait);
+
+        const page: string = typeof response?.data === "string" ? response.data as string : "";
+        let result: BackgroundScriptExecutionResult | undefined;
+        try {
+            result = page ? this._withRollbackRequest(this.parseScriptResult(page), options) : undefined;
+        } catch {
+            // An unreadable page proves nothing; the caller still has to hear that the script may be running.
+        }
+        const stop = { reason, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
+        if (result?.cancelledByPlatform) throw new ScriptStoppedError({ ...stop, cancel: { status: "cancelled", message: cancel.message } });
+        // The output page of a script that ran to its end, not an error page or an empty answer.
+        if (result && response.status === 200 && /<PRE\b/i.test(page)) {
+            throw new ScriptStoppedError({ ...stop, cancel: { status: "finished", message: cancel.message }, result });
+        }
+        throw new ScriptStoppedError({ ...stop, cancel: { status: cancel.status === "failed" ? "failed" : "not_confirmed", message: cancel.message } });
     }
 
     public parseScriptResult(responseXML: string) : BackgroundScriptExecutionResult {
@@ -193,7 +310,12 @@ export class BackgroundScriptExecutor {
             rawResult: compositeResult.rawResult,
             scriptResults: compositeResult.scriptResults,
             // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-            affectedRecords: affectedRecords
+            affectedRecords: affectedRecords,
+            executionHistoryId: EXECUTION_LINK.exec(responseXML)?.[1] ?? null,
+            rollbackRequested: false,
+            platformError: detectPlatformScriptError(compositeResult.rawResult),
+            // A cancelled script's answer may be the bare line instead of the output page.
+            cancelledByPlatform: isCancelledByPlatform(compositeResult.rawResult) || isCancelledByPlatform(responseXML.replace(/<[^<>]*>/g, "\n").trim())
         };
 
         this._logger.debug("parseScriptResult return value.", scriptResult);
@@ -325,13 +447,15 @@ export class BackgroundScriptExecutor {
      * First tries the standard executeScript() (background script page). If that
      * fails and the script targets global, falls back to executeScriptViaTrigger().
      * A script for any other scope is never moved to sys_trigger, which has no scope
-     * and would run it in global; its original error is rethrown instead.
+     * and would run it in global; its original error is rethrown instead. Nor is one that asked for a rollback context
+     * or the sandbox, which sys_trigger has not, or one that was stopped, which may still be running.
      *
      * @param script The script to execute
      * @param scope Optional scope for the background script execution
+     * @param options Passed to {@link executeScript}
      * @returns Either a BackgroundScriptExecutionResult or TriggerExecutionResult
      */
-    public async executeScriptAuto(script: string, scope?: string): Promise<BackgroundScriptExecutionResult | TriggerExecutionResult> {
+    public async executeScriptAuto(script: string, scope?: string, options: BackgroundScriptRunOptions = {}): Promise<BackgroundScriptExecutionResult | TriggerExecutionResult> {
         // BEFORE the try, deliberately. The catch below falls back to sys_trigger on
         // any failure, so a refusal raised inside executeScript would be swallowed and
         // the refused script would run anyway — later, on a schedule, silently.
@@ -340,7 +464,7 @@ export class BackgroundScriptExecutor {
         const targetScope = scope || this.scope;
         try {
             this._logger.info("Attempting script execution via background script page...");
-            const result = await this.executeScript(script, targetScope);
+            const result = await this.executeScript(script, targetScope, this.instance, options);
             return result;
         } catch (error) {
             // Second layer: even if the check above is ever refactored away, a refusal
@@ -348,8 +472,11 @@ export class BackgroundScriptExecutor {
             if (isPolicyRefusal(error)) {
                 throw error;
             }
-            // Nor is an unusable scope.
-            if (isScriptScopeError(error)) {
+            // Nor is an unusable scope, nor a script that was stopped and may still be running.
+            if (isScriptScopeError(error) || isScriptStoppedError(error) || options.signal?.aborted) {
+                throw error;
+            }
+            if (options.recordForRollback || options.sandbox) {
                 throw error;
             }
             // sys_trigger takes no scope, so it can only stand in for a script meant for
@@ -566,7 +693,10 @@ export class BackgroundScriptExecutor {
         // Null-safe navigation — PRE or #text may be absent when script produces no output.
         // fast-xml-parser stores text in #text when the element has attributes (e.g. <PRE class="outputtext">),
         // but stores it directly as a string when the element has no attributes (e.g. <PRE>).
-        const pre = parsedXMLObj?.HTML?.BODY?.PRE;
+        // On a run recorded for rollback the page opens a <div> for its table of affected records and never closes it, so
+        // the output is inside that div.
+        const body = parsedXMLObj?.HTML?.BODY;
+        const pre = body?.PRE ?? (typeof body?.div === "object" ? body.div?.PRE : undefined);
         const result:string | undefined = (typeof pre === "string" ? pre : pre?.["#text"]) as string | undefined;
 
         if (isNil(result) || result.trim().length === 0) {
@@ -602,8 +732,14 @@ export class BackgroundScriptExecutor {
 
         return {rawResult: result, consoleResult: filteredSpl, scriptResults:scriptResults} as CompositeScriptExecutionResult;
     }
-    private _parseAffectedRecords(parsedXMLObj: ScriptExecutionXMLResult) {
-        return parsedXMLObj?.HTML?.BODY?.div
+    private _parseAffectedRecords(parsedXMLObj: ScriptExecutionXMLResult): string {
+        const div = parsedXMLObj?.HTML?.BODY?.div;
+        if (!div || typeof div !== "object") return div as string;
+        // The declared type is string, but callers have always been handed the parsed table; only the output is taken out.
+        const affected: Record<string, unknown> = { ...div };
+        delete affected["PRE"];
+        delete affected["HR"];
+        return affected as unknown as string;
     }
 }
 
@@ -613,7 +749,7 @@ interface ScriptExecutionXMLResult{
             PRE?: string | {
                 "#text"?: string;
             };
-            div?: string;
+            div?: string | { PRE?: string | { "#text"?: string } };
         };
     };
 }
@@ -631,7 +767,33 @@ export type BackgroundScriptExecutionResult = {
     consoleResult: string[];
     rawResult:string;
     scriptResults:ScriptExecutionOutputLine[];
+    /** sys_id of the `sys_script_execution_history` row the page links to, null when it links none. */
+    executionHistoryId: string | null;
+    /** Whether a rollback context was asked for. Whether one was recorded is on the history row. */
+    rollbackRequested: boolean;
+    /** The platform's own error line when the script failed or did not compile, else null. */
+    platformError: string | null;
+    /** The platform ended the script (a quota or a cancel). What it wrote before that stays. */
+    cancelledByPlatform: boolean;
 };
+
+/** Options of {@link BackgroundScriptExecutor.executeScript}. */
+export interface BackgroundScriptRunOptions {
+    /** Tick "Record for rollback", so `ScriptRollbackManager` can undo the run. Default false. */
+    recordForRollback?: boolean;
+    /** Run under the managed transaction quota. Default false. */
+    quotaManagedTransaction?: boolean;
+    /** Run in the sandbox: one expression, no writes. Default false. */
+    sandbox?: boolean;
+    /** Run as a scriptlet. Default false. */
+    scriptlet?: boolean;
+    /** Stop waiting after this many milliseconds (1000 to 14400000) and cancel the script on the instance. */
+    timeoutMs?: number;
+    /** Stop waiting when aborted, and cancel the script on the instance. */
+    signal?: AbortSignal;
+    /** After a cancel, how long to wait for the script's own request to end, to know whether it did. Default 15000. */
+    cancelWaitMs?: number;
+}
 
 export class ScriptExecutionOutputLine{
     private _line:string;
