@@ -491,6 +491,67 @@ describe('ScriptSync - Unit Tests', () => {
             expect(result.matches).toHaveLength(5);
         });
 
+        /** An instance that ignores case in name=..., with its total and its windows. */
+        const serve = (records: Array<Record<string, unknown>>) => {
+            mockRequestHandler.get.mockImplementation((async (request: { query: Record<string, number> }) => {
+                const { sysparm_limit: limit, sysparm_offset: offset = 0 } = request.query;
+                return { ...createMockResponse(records.slice(offset, offset + limit)), headers: { 'x-total-count': String(records.length) } };
+            }) as never);
+            mockRequestHandler.put.mockResolvedValue(createMockResponse({}));
+        };
+        const lower = (count: number, from = 0) => Array.from({ length: count }, (_unused, index) => ({ ...rule(`c${String(from + index).padStart(31, '0')}`), name: 'set priority' }));
+
+        it('finds a second exact match however many records differ only by case before it', async () => {
+            serve([rule(A), ...lower(250), rule(B)]);
+            const result = await scriptSync.pushScript(options);
+            expect(result).toMatchObject({ success: false, error: 'Ambiguous name' });
+            expect(result.matches!.map(match => match.sysId)).toEqual([A, B]);
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('takes the only exact match, also when it comes after many others', async () => {
+            serve([...lower(250), rule(B)]);
+            expect(await scriptSync.pushScript(options)).toMatchObject({ success: true, sysId: B });
+        });
+
+        it('does not take a window with hidden records for the end', async () => {
+            // The first window of 100 came back with one row: the user may not read the others.
+            mockRequestHandler.get
+                .mockResolvedValueOnce({ ...createMockResponse([rule(A)]), headers: { 'x-total-count': '120' } })
+                .mockResolvedValueOnce({ ...createMockResponse([rule(B)]), headers: { 'x-total-count': '120' } });
+            expect(await scriptSync.pushScript(options)).toMatchObject({ success: false, error: 'Ambiguous name' });
+        });
+
+        it('refuses as ambiguous, rather than guess, when 1000 records did not settle it', async () => {
+            serve([rule(A), ...lower(1500)]);
+            const result = await scriptSync.pushScript(options);
+            expect(result).toMatchObject({ success: false, error: 'Ambiguous name', matches: [{ sysId: A }] });
+            expect(result.message).toContain('More than 1000 records in sys_script match the name');
+            expect(mockRequestHandler.get).toHaveBeenCalledTimes(10);
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('writes nothing when a later part of the lookup fails', async () => {
+            mockRequestHandler.get
+                .mockResolvedValueOnce({ ...createMockResponse([rule(A)]), headers: { 'x-total-count': '120' } })
+                .mockResolvedValueOnce(createErrorResponse(500));
+            const result = await scriptSync.pushScript(options);
+            expect(result.success).toBe(false);
+            expect(result.error).toContain('HTTP 500');
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('refuses a sys_id whose record has another name, for a push and a pull, and names both', async () => {
+            mockRequestHandler.get.mockResolvedValue(createMockResponse([{ ...rule(B), name: 'Close children' }]));
+            mockRequestHandler.put.mockResolvedValue(createMockResponse(rule(B)));
+            for (const result of [await scriptSync.pushScript({ ...options, sysId: B }), await scriptSync.pullScript({ ...options, sysId: B })]) {
+                expect(result).toMatchObject({ success: false, error: 'Name mismatch' });
+                expect(result.message).toContain(`is named 'Close children', not 'Set priority'`);
+            }
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+            expect(mockWriteFileSync).not.toHaveBeenCalled();
+        });
+
         it('updates the record named by sys_id, whatever else shares its name', async () => {
             mockRequestHandler.get.mockResolvedValue(createMockResponse([rule(B)]));
             mockRequestHandler.put.mockResolvedValue(createMockResponse(rule(B)));

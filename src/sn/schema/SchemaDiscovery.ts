@@ -3,6 +3,7 @@ import { Logger } from "../../util/Logger";
 import { ServiceNowRequest } from "../../comm/http/ServiceNowRequest";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { IHttpResponse } from "../../comm/http/IHttpResponse";
+import { totalOf } from "../internal/ListTotal";
 import {
     TableSchemaOptions,
     FieldSchema,
@@ -15,7 +16,6 @@ import {
     SysDictionaryRecord,
     SysDictionaryResponse,
     SysChoiceRecord,
-    SysChoiceResponse,
     CatalogItemOptionRecord,
     CatalogUIPolicyRecord
 } from './SchemaModels';
@@ -192,24 +192,11 @@ export class SchemaDiscovery {
             ? (record.reference as { value: string }).value || undefined
             : (record.reference || undefined) as string | undefined;
 
-        // Query sys_choice for available choices
-        const choiceQuery: Record<string, string | number> = {
-            sysparm_query: `name=${tableName}^element=${fieldName}`,
-            sysparm_limit: 500
-        };
-
-        const choiceResp: IHttpResponse<SysChoiceResponse> = await this._tableAPI.get<SysChoiceResponse>(
-            SchemaDiscovery.SYS_CHOICE_TABLE,
-            choiceQuery
-        );
-
-        let choices: Array<{ label: string; value: string }> | undefined;
-        if (choiceResp.status === 200 && choiceResp.bodyObject?.result && choiceResp.bodyObject.result.length > 0) {
-            choices = choiceResp.bodyObject.result.map((choice: SysChoiceRecord) => ({
-                label: choice.label,
-                value: choice.value
-            }));
-        }
+        // Read as the table's lists are: active, one language, in list order, without the platform's marker rows.
+        const warnings: string[] = [];
+        const listed = await this._getChoicesForTable(tableName, 'en', warnings, fieldName);
+        for (const warning of warnings) this._logger.warn(warning);
+        const choices = listed.find(entry => entry.field === fieldName)?.choices;
 
         // A column's help text is kept with its label, in sys_documentation (hint: the tooltip; help: the longer
         // text). It was read from the dictionary record, where it is not, so it was always empty.
@@ -359,19 +346,22 @@ export class SchemaDiscovery {
     }
 
     /**
-     * Get choice values for all fields on a table.
+     * Get choice values for all fields on a table, or for one of them.
      * @private
      */
-    private async _getChoicesForTable(tableName: string, language: string, warnings: string[]): Promise<Array<{ field: string; choices: Array<{ label: string; value: string }> }>> {
+    private async _getChoicesForTable(tableName: string, language: string, warnings: string[], fieldName?: string): Promise<Array<{ field: string; choices: Array<{ label: string; value: string }> }>> {
         // Active choices of one language, in list order. Every language and every inactive value used to come
-        // back mixed and unmarked, cut at 1000 rows.
+        // back mixed and unmarked, cut at 1000 rows. `!=true` and not `=false`: a choice whose inactive flag was
+        // never set is active.
         if (!/^[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]{2,8})?$/.test(language)) throw new Error(`"${language}" is not a language code`);
-        const rows = await this._readAll<SysChoiceRecord>(SchemaDiscovery.SYS_CHOICE_TABLE, `name=${tableName}^inactive=false^language=${language}`,
-            `the choices of ${tableName}`, warnings, false, 'element,sequence');
+        const rows = await this._readAll<SysChoiceRecord>(SchemaDiscovery.SYS_CHOICE_TABLE, `name=${tableName}${fieldName ? `^element=${fieldName}` : ''}^inactive!=true^language=${language}`,
+            `the choices of ${tableName}`, warnings, false, 'element,sequence,sys_id');
 
         // Group choices by field
         const fieldChoices = new Map<string, Array<{ label: string; value: string }>>();
         for (const choice of rows) {
+            // The platform's own marker row, not a value a record can hold.
+            if (choice.value === 'NULL_OVERRIDE') continue;
             if (!fieldChoices.has(choice.element)) {
                 fieldChoices.set(choice.element, []);
             }
@@ -438,7 +428,8 @@ export class SchemaDiscovery {
      * These reads used to be one request with a limit of 500 or 1000 and no order: a longer list was cut with
      * nothing to say so, and a response that was not a 200 became an empty list, so "none" and "could not be
      * read" looked the same. Now a read that fails throws when `essential`, and otherwise leaves a warning; a
-     * list longer than PAGE_LIMIT pages leaves a warning with the number read.
+     * list longer than PAGE_LIMIT pages leaves a warning with the number read. One more row is asked for to know
+     * that: a list of exactly that many is complete.
      */
     private async _readAll<T>(table: string, query: string, what: string, warnings: string[], essential: boolean, orderBy = 'sys_id'): Promise<T[]> {
         const rows: T[] = [];
@@ -456,9 +447,19 @@ export class SchemaDiscovery {
                 return rows;
             }
             rows.push(...response.bodyObject.result);
-            if (response.bodyObject.result.length < SchemaDiscovery.PAGE_SIZE) return rows;
+            // By the number of matches, not by a short page: rows this user may not read are left out after the limit.
+            const total = totalOf(response.headers);
+            if (total === undefined ? response.bodyObject.result.length < SchemaDiscovery.PAGE_SIZE : (page + 1) * SchemaDiscovery.PAGE_SIZE >= total) return rows;
         }
-        warnings.push(`Only the first ${rows.length} of ${what} were read (${table}); there are more.`);
+        const next: IHttpResponse<{ result: T[] }> = await this._tableAPI.get<{ result: T[] }>(table, {
+            sysparm_query: `${query}${order}`,
+            sysparm_limit: 1,
+            sysparm_offset: SchemaDiscovery.PAGE_LIMIT * SchemaDiscovery.PAGE_SIZE
+        });
+        const known = next?.status === 200 && Array.isArray(next.bodyObject?.result);
+        // The total also counts a next row this user may not read, which the list leaves out.
+        if (known && next.bodyObject.result.length === 0 && (totalOf(next.headers) ?? 0) <= SchemaDiscovery.PAGE_LIMIT * SchemaDiscovery.PAGE_SIZE) return rows;
+        warnings.push(`Only the first ${rows.length} of ${what} were read (${table}); ${known ? 'there are more' : 'whether there are more could not be read'}.`);
         return rows;
     }
 }

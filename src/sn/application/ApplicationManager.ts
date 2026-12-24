@@ -67,22 +67,34 @@ export class ApplicationManager {
 
     private _instance:ServiceNowInstance;
 
+   /**
+    * Installs a batch definition from a JSON file, and waits for the install to end.
+    * A caller that has read or validated the file already uses installBatchDefinition: the file can change in between.
+    * @param batchDefinitionPath Path to the batch definition JSON file
+    * @returns true when the install completed
+    * @throws Error when the instance does not accept the batch, or when the install fails or times out
+    */
    public async installBatch(batchDefinitionPath:string) : Promise<boolean> {
-
     const batchDefinitionRequest = fs.readFileSync(batchDefinitionPath, 'utf8');
     this._logger.info(`Batch definition loaded from: ${batchDefinitionPath}`);
-    const batchInstall = JSON.parse(batchDefinitionRequest) as BatchInstallation;
+    return this.installBatchDefinition(JSON.parse(batchDefinitionRequest) as object);
+   }
 
-    const batchDefinitionJson = JSON.stringify(batchInstall);
-    this._logger.info(`Batch definition: ${batchDefinitionJson}`);
-    const result = await this.executeBatchInstallRequest(batchInstall);
+   /**
+    * Installs a batch definition that is already parsed, and waits for the install to end.
+    * @param batchDefinition What the JSON file holds (name, packages), or a BatchInstallation. Sent as it is.
+    * @returns true when the install completed
+    * @throws Error when the instance does not accept the batch, or when the install fails or times out
+    */
+   public async installBatchDefinition(batchDefinition:object) : Promise<boolean> {
+    this._logger.info(`Batch definition: ${JSON.stringify(batchDefinition)}`);
+    const result = await this.executeBatchInstallRequest(batchDefinition);
     this._logger.info(`Batch install result: ${JSON.stringify(result)}`);
     this._logger.info(`Batch install links: ${JSON.stringify(result.result.links)}`);
 
     if(result.result.links && result.result.links.progress){
         await this.waitForBatchInstallCompletion(result.result);
     }
-
 
     return true;
    }

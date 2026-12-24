@@ -4,6 +4,9 @@
  */
 
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { ServiceNowInstance, ServiceNowSettingsInstance } from '../../../../src/sn/ServiceNowInstance';
 import { createGetCredentialsMock } from '../../__mocks__/servicenow-sdk-mocks';
 import { ApplicationManager, APP_TAB_CONTEXT } from '../../../../src/sn/application/ApplicationManager';
@@ -537,6 +540,36 @@ describe('ApplicationManager - Unit Tests', () => {
             expect(result.needsInstallation).toBe(1);
             expect(result.needsUpgrade).toBe(2); // update_needed + mismatch
             expect(result.isValid).toBe(true);
+        });
+    });
+
+    describe('installBatchDefinition', () => {
+        const definition = { name: 'Release 1', packages: [{ id: 'app1', type: 'application', requested_version: '1.0.0' }] };
+        const accepted = { status: 200, bodyObject: { result: { links: {} } } } as unknown as IHttpResponse<unknown>;
+        const posted = () => (mockRequestHandler.post.mock.calls as unknown as Array<[{ path: string; json: unknown }]>)[0][0];
+
+        it('installs a parsed definition, with the request installBatch sends for the file', async () => {
+            mockRequestHandler.post.mockResolvedValue(accepted);
+            expect(await appManager.installBatchDefinition(definition)).toBe(true);
+            const fromObject = posted();
+            expect(fromObject).toMatchObject({ path: '/api/sn_cicd/app/batch/install', json: definition });
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-batch-'));
+            try {
+                const file = path.join(dir, 'batch.json');
+                fs.writeFileSync(file, JSON.stringify(definition));
+                mockRequestHandler.post.mockClear();
+                const parsed = jest.spyOn(appManager, 'installBatchDefinition');
+                expect(await appManager.installBatch(file)).toBe(true);
+                expect(posted()).toEqual(fromObject);
+                expect(parsed).toHaveBeenCalledWith(definition);
+            } finally {
+                fs.rmSync(dir, { force: true, recursive: true });
+            }
+        });
+
+        it('says that the batch was not accepted, with the status', async () => {
+            mockRequestHandler.post.mockResolvedValue({ status: 400, bodyObject: null } as unknown as IHttpResponse<unknown>);
+            await expect(appManager.installBatchDefinition(definition)).rejects.toThrow('The batch install was not accepted (/api/sn_cicd/app/batch/install, HTTP 400).');
         });
     });
 

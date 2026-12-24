@@ -322,6 +322,15 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 expect(queries('sys_db_object')[0].sysparm_fields).toContain('super_class.name');
             });
 
+            it('explainField lists the active choices of one language, without the marker row', async () => {
+                serve({
+                    sys_dictionary: () => createMockArrayResponse([{ name: 'incident', element: 'state', internal_type: 'integer' }]),
+                    sys_choice: () => createMockArrayResponse([{ element: 'state', label: 'NULL_OVERRIDE', value: 'NULL_OVERRIDE' }, { element: 'state', label: 'New', value: '1' }])
+                });
+                expect((await discovery.explainField('incident', 'state')).choices).toEqual([{ label: 'New', value: '1' }]);
+                expect(queries('sys_choice').map(query => query.sysparm_query)).toEqual(['name=incident^element=state^inactive!=true^language=en^ORDERBYelement^ORDERBYsequence^ORDERBYsys_id']);
+            });
+
             it('reads a table with more than 500 columns to the end, in a fixed order', async () => {
                 const all = Array.from({ length: 1100 }, (_unused, index) => dictionaryRow(index));
                 serve({
@@ -353,6 +362,35 @@ describe('SchemaDiscovery - Unit Tests', () => {
                 expect(schema.warnings).toEqual(['Could not read the business rules of incident (sys_script, HTTP 403). None are listed: that does not mean there are none.']);
             });
 
+            it('leaves out the marker row of the platform', async () => {
+                serve({
+                    sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]),
+                    sys_choice: () => createMockArrayResponse([{ element: 'state', label: 'NULL_OVERRIDE', value: 'NULL_OVERRIDE' }, { element: 'state', label: 'New', value: '1' },
+                        { element: 'category', label: 'NULL_OVERRIDE', value: 'NULL_OVERRIDE' }])
+                });
+                expect((await discovery.discoverTableSchema('incident', { includeChoiceTables: true })).choiceTables).toEqual([{ field: 'state', choices: [{ label: 'New', value: '1' }] }]);
+            });
+
+            it.each([
+                ['exactly 10,000 rows is a complete list', 10000, {}, 200, undefined],
+                ['one more row is not', 10001, {}, 200, 'there are more'],
+                ['a next row the user may not read is counted', 10000, { 'x-total-count': '10001' }, 200, 'there are more'],
+                ['a failed look at the next row is not "complete"', 10000, {}, 500, 'whether there are more could not be read']
+            ])('says there are more only when there are: %s', async (_what, count, headers, status, warning) => {
+                serve({
+                    sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]),
+                    sys_script: query => {
+                        const [offset, limit] = [Number(query.sysparm_offset), Number(query.sysparm_limit)];
+                        if (offset >= 10000 && status !== 200) return createErrorResponse(status);
+                        const size = Math.max(Math.min(limit, count - offset), 0);
+                        return { ...createMockArrayResponse(Array.from({ length: size }, (_unused, index) => ({ sys_id: `r${offset + index}` }))), headers } as IHttpResponse<unknown>;
+                    }
+                });
+                const schema = await discovery.discoverTableSchema('incident', { includeBusinessRules: true });
+                expect(schema.businessRules).toHaveLength(10000);
+                expect(schema.warnings).toEqual(warning && [`Only the first 10000 of the business rules of incident were read (sys_script); ${warning}.`]);
+            });
+
             it('asks for the active choices of one language, in list order', async () => {
                 serve({
                     sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]),
@@ -360,7 +398,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
                     sys_choice: () => createMockArrayResponse([{ element: 'state', label: 'New', value: '1' }])
                 });
                 await discovery.discoverTableSchema('incident', { includeChoiceTables: true });
-                expect(queries('sys_choice')[0].sysparm_query).toBe('name=incident^inactive=false^language=en^ORDERBYelement^ORDERBYsequence');
+                expect(queries('sys_choice')[0].sysparm_query).toBe('name=incident^inactive!=true^language=en^ORDERBYelement^ORDERBYsequence^ORDERBYsys_id');
                 await discovery.discoverTableSchema('incident', { includeChoiceTables: true, language: 'fr' });
                 expect(String(queries('sys_choice')[1].sysparm_query)).toContain('language=fr');
                 await expect(discovery.discoverTableSchema('incident', { includeChoiceTables: true, language: 'en^ORactive=true' })).rejects.toThrow('is not a language code');

@@ -21,7 +21,8 @@ export interface SyncScriptOptions {
     direction?: 'push' | 'pull';
     /**
      * The record's sys_id. Names it exactly, where a name may not: two business rules on different tables can
-     * share one. When given, the record is found by it and `scriptName` is only a label.
+     * share one. When given, the record is found by it, and its name must be `scriptName`: with
+     * another name nothing is read into the file or written to the record. An empty `scriptName` is not compared.
      */
     sysId?: string;
 }
@@ -48,7 +49,7 @@ export interface SyncResult {
     error?: string;
     /**
      * Set when more than one record has the name: nothing was read or written, and these are the candidates
-     * (the first few). Run again with the `sysId` of the one meant.
+     * (the first few that were found). Run again with the `sysId` of the one meant.
      */
     matches?: ScriptMatch[];
     timestamp: string;
