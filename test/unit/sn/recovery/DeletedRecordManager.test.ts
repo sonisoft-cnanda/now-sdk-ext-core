@@ -122,9 +122,11 @@ describe('undelete', () => {
     it('a record that is not there afterwards is a failure, or unknown without an answer', async () => {
         tables['restored'] = [];
         answers('ok', { dispatched: true, error: 'boom' });
-        await expect(manager.undelete(entry)).rejects.toThrow(/still not there.*boom.*before trying again/);
+        const error = await manager.undelete(entry).catch((e: unknown) => e);
+        expect(isRollbackOutcomeUnknownError(error)).toBe(true);
+        expect(error).toMatchObject({ checkTable: 'incident', checkSysId: ID, message: expect.stringMatching(/is not there after the restore ran \(boom\)/) });
         answers('no_marker', undefined, { platformError: 'Script execution error: x' });
-        await expect(manager.undelete(entry)).rejects.toThrow(/outcome is unknown.*Script execution error/);
+        await expect(manager.undelete(entry)).rejects.toThrow(/no readable answer \(Script execution error/);
     });
     it('a record that is there is restored, whatever the script answered', async () => {
         answers('no_marker');
@@ -132,7 +134,9 @@ describe('undelete', () => {
     });
     it('a failed read-back says to look first', async () => {
         run.mockImplementation((async () => { tables['incident'] = new Error('502'); return { status: 'ok', envelope: { dispatched: true }, raw: {} }; }) as never);
-        await expect(manager.undelete(entry)).rejects.toThrow(/could not be read back/);
+        const error = await manager.undelete(entry).catch((e: unknown) => e);
+        expect(isRollbackOutcomeUnknownError(error)).toBe(true);
+        expect((error as Error).message).toMatch(/could not be read back/);
     });
     it.each([{ table: "x'); gs.log('" }, { documentKey: 'x' }, { sysId: "'" }])('refuses a tampered entry %j before anything is sent', async extra => {
         await expect(manager.undelete({ ...entry, ...extra })).rejects.toThrow(/Nothing was changed/);
