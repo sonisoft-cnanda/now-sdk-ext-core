@@ -202,8 +202,8 @@ function exportedNames(): string[] {
 
     it('exports record recovery and history, and keeps their helpers internal', () => {
         const names = exportedNames();
-        for (const name of ['DeletedRecordManager', 'DeletedRecordEntry', 'RelatedUndeletePlan', 'RecordHistoryReader', 'FieldChange']) expect(names).toContain(name);
-        for (const name of ['TableReader', 'checkedLimit', 'sinceClause', 'RollbackWorkerClient']) expect(names).not.toContain(name);
+        for (const name of ['DeletedRecordManager', 'DeletedRecordEntry', 'RelatedUndeletePlan', 'RecordHistoryReader', 'FieldChange', 'ReferenceFinder', 'ReferringRecord', 'DeleteCascadePreview', 'CascadePreviewResult']) expect(names).toContain(name);
+        for (const name of ['TableReader', 'CountRunner', 'checkedLimit', 'sinceClause', 'RollbackWorkerClient']) expect(names).not.toContain(name);
     });
 
     it('exports the knowledge lifecycle types and keeps the script helper internal', () => {

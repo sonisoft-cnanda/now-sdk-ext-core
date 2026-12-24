@@ -2,6 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, jest} from '@jest/globals';
 import {ServiceNowInstance} from '../../../src/sn/ServiceNowInstance';
 import {ServiceNowRequest} from '../../../src/comm/http/ServiceNowRequest';
 import {NowSDKAuthenticationHandler} from '../../../src/auth/NowSDKAuthenticationHandler';
+import {Logger} from '../../../src/util/Logger';
 import {verifiedUserSession} from '../../../src/auth/BrowserSession';
 import type {SessionCredentials} from '../../../src/auth/CredentialProvider';
 
@@ -111,6 +112,17 @@ describe('SDK session renewal', () => {
         expect(sent[0][1]).toMatchObject({method: 'PATCH', body: JSON.stringify({state: '2'})});
         await expect(request.executeRequest({...read, method: 'MERGE'})).rejects.toThrow(/not supported. Nothing was sent/);
         await expect(request.executeRequest({...read, method: 'PATCH', json: {}, requires: undefined})).resolves.toMatchObject({status: 200});
+    });
+
+    it('logs a failure the caller expects at debug, and still throws it', async () => {
+        const request = new ServiceNowRequest(new ServiceNowInstance({credential: credential()}));
+        await request.get({...read});
+        const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+        jest.mocked(fetch).mockImplementation(async () => new Response('{}', {status: 403}));
+        await expect(request.get({...read, sensitive: true, expectedStatuses: [403]})).rejects.toThrow('status 403');
+        expect(logged).not.toHaveBeenCalled();
+        await expect(request.get({...read, sensitive: true, expectedStatuses: [404]})).rejects.toThrow('status 403');
+        expect(logged).toHaveBeenCalled();
     });
 
     it('renews and retries a read once after a 401', async () => {

@@ -481,7 +481,7 @@ approvals to be deleted, so each run leaves one cancelled `sysapproval_approver`
 `test/integration/sn/script/ScriptSafety_IT.test.ts` uses the same opt-in and guard. It records runs and rolls
 them back, fails and cancels scripts, runs a fix script, and deletes the `cmn_location` rows it makes.
 
-`test/integration/sn/recovery/RecordRecovery_IT.test.ts` uses the same opt-in and guard. It deletes, restores and
+`test/integration/sn/recovery/RecordRecovery_IT.test.ts` and `DeleteImpact_IT.test.ts` use the same opt-in and guard. It deletes, restores and
 changes its own incidents, and deletes them.
 
 ### The guard

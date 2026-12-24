@@ -267,8 +267,9 @@ export class RequestHandler implements IRequestHandler{
                 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 this._logger.error("Error parsing response body.", this.diagnostic(request, {error:e}, resp.status));
             }
-            this._logger.error("Error during request.", this.diagnostic(request, { error: resp, request: request }, resp.status));
-            this._logger.error("Response Details:", this.diagnostic(request, { body: responseBodyString, status: resp.status }, resp.status));
+            const level = request.expectedStatuses?.includes(resp.status) ? "debug" : "error";
+            this._logger[level]("Error during request.", this.diagnostic(request, { error: resp, request: request }, resp.status));
+            this._logger[level]("Response Details:", this.diagnostic(request, { body: responseBodyString, status: resp.status }, resp.status));
             if (request.sensitive) throw new Error(`Request failed with status ${resp.status}`);
             throw new Error("Error during request. Status: " + resp.status + " Body: " + (responseBodyString !== null ? responseBodyString : "[no response body]"));
         }else{
@@ -494,7 +495,8 @@ export class RequestHandler implements IRequestHandler{
      */
     private logFailure(verb: string, request: HTTPRequest, ex: unknown, response: unknown): void {
         if (isPolicyRefusal(ex)) return;
-        this._logger.error(`Error during ${verb} request.`, this.diagnostic(request, { error: ex, response, request }));
+        const status = Number(/\bstatus:? (\d{3})\b/i.exec(ex instanceof Error ? ex.message : "")?.[1]);
+        this._logger[request.expectedStatuses?.includes(status) ? "debug" : "error"](`Error during ${verb} request.`, this.diagnostic(request, { error: ex, response, request }));
     }
 
     private diagnostic(request: HTTPRequest, legacy: unknown, status?: number): unknown {
