@@ -101,6 +101,7 @@ export * from './sn/flow/FlowPublisher.js';
 export * from './sn/flow/FlowRecordTester.js';
 export * from './sn/flow/FlowRemover.js';
 export * from './sn/flow/FlowSafeEdit.js';
+export * from './sn/flow/FlowSensitivity.js';
 export * from './sn/flow/FlowUpdatePlanner.js';
 export * from './sn/flow/FlowUpdater.js';
 export * from './sn/flow/FlowVersions.js';

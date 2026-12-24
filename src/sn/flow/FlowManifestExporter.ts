@@ -22,6 +22,7 @@ import { DEFAULT_STAGE_DURATION, DEFAULT_STAGE_STATES, stageList, stageStatesLis
 import { subflowIOType } from "./authoring/FlowSubflows";
 import { encodeTemplateValue } from "./authoring/FlowActionSteps";
 import { inputRawValue } from "./authoring/FlowReadback";
+import { maskSensitiveDefinition } from "./FlowSensitivity";
 
 /**
  * Export a saved flow or subflow as a replayable {@link FlowManifest} (NSE-136): the document
@@ -70,6 +71,8 @@ export interface FlowDefinitionExport {
     manifest: FlowManifest;
     unsupported: FlowExportUnsupported[];
     warnings: string[];
+    /** With `maskSensitive`: what was replaced (names, never values). */
+    masked?: string[];
 }
 
 /** A manifest step entry an export produced. */
@@ -104,6 +107,12 @@ export interface ExportFlowDefinitionOptions {
     origins?: Map<Record<string, unknown>, FlowManifestStepEntry>;
     /** Default `sysId`. */
     actionTypeBy?: FlowExportActionTypeIdentity;
+    /**
+     * Replace every value that may be a credential by `[redacted]` (`maskSensitiveDefinition`, decided from
+     * this definition's own field types) and list them in `masked`. The manifest then has to be completed
+     * before it is replayed. Not together with `origins`, whose keys are the caller's step objects. Default false.
+     */
+    maskSensitive?: boolean;
 }
 
 /** Options of {@link FlowManifestExporter.export}. */
@@ -115,6 +124,8 @@ export interface FlowExportOptions {
     scope?: string;
     /** Default `sysId`; see {@link FlowExportActionTypeIdentity}. */
     actionTypeBy?: FlowExportActionTypeIdentity;
+    /** Replace values that may be credentials; see {@link ExportFlowDefinitionOptions.maskSensitive}. Default false. */
+    maskSensitive?: boolean;
 }
 
 /** Why {@link FlowManifestExporter.export} could not export. */
@@ -129,6 +140,8 @@ export interface FlowExportResult {
     manifest?: FlowManifest;
     unsupported: FlowExportUnsupported[];
     warnings: string[];
+    /** With `maskSensitive`: what was replaced (names, never values). */
+    masked?: string[];
     /** Where the definition came from: the ProcessFlow read, or the newest `sys_hub_flow_version.payload`. */
     source?: "processflow" | "version_payload";
     failureReason?: FlowExportFailureReason;
@@ -528,7 +541,10 @@ export function exportDefinitionToManifest(
     flow: FlowExportFlowHint = {},
     options: ExportFlowDefinitionOptions = {}
 ): FlowDefinitionExport {
-    const payload = isRecord(definition) ? definition : {};
+    if (options.maskSensitive && options.origins) throw new Error("maskSensitive cannot be combined with origins.");
+    const saved = isRecord(definition) ? definition : {};
+    const masking = options.maskSensitive ? maskSensitiveDefinition(saved, undefined, records(options.flowVariableRows)) : undefined;
+    const payload = masking?.definition ?? saved;
     const unsupported: FlowExportUnsupported[] = [];
     const warnings: string[] = [];
     const origins = options.origins;
@@ -725,7 +741,8 @@ export function exportDefinitionToManifest(
         },
         manifest,
         unsupported,
-        warnings
+        warnings,
+        ...(masking ? { masked: masking.masked } : {})
     };
 }
 
@@ -931,7 +948,9 @@ export class FlowManifestExporter {
             else warnings.push(`${variables.reason}; flow variables were not exported.`);
         }
 
-        const exported = exportDefinitionToManifest(definition, hint, { flowVariableRows, actionTypeBy: options.actionTypeBy });
+        const exported = exportDefinitionToManifest(definition, hint, {
+            flowVariableRows, actionTypeBy: options.actionTypeBy, maskSensitive: options.maskSensitive
+        });
         this._logger.info(`Exported ${exported.flow.type} ${flowSysId} from ${source}: ${exported.unsupported.length} unsupported construct(s)`);
         return { success: true, ...exported, warnings: [...warnings, ...exported.warnings], source };
     }

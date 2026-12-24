@@ -13,6 +13,7 @@ import { updateName } from "../metadata/internal/MetadataUpdateNames";
 import { isFlowSysId, isFlowTransactionScope } from "./authoring/FlowAuthoringModels";
 import { FlowCaptureVerifier, FlowCaptureContext, DEFAULT_FLOW_CAPTURE_POLLS, DEFAULT_FLOW_CAPTURE_POLL_DELAY_MS } from "./FlowCaptureVerifier";
 import { httpStatusFromRequestError, summarizeRequestError } from "./ProcessFlowResult";
+import { sensitiveOutputNames } from "./FlowSensitivity";
 
 /*
  * Custom actions (`sys_hub_action_type_definition`) authored as one full document through Flow
@@ -310,6 +311,11 @@ export interface ActionTestResult {
     state: string;
     /** The runtime outputs that have a value, by name; `null` without `wait`. */
     outputs: Record<string, { value: unknown; displayValue?: unknown; hasValue: boolean }> | null;
+    /**
+     * Names in `outputs` whose value may be a credential, by the output types of the definition that was
+     * sent to run (`sensitiveOutputNames`). Set whenever `outputs` is; mask with `maskSensitiveOutputs`.
+     */
+    sensitiveOutputs?: string[];
 }
 
 /** Result of {@link ActionDesigner.deleteAction}. */
@@ -323,6 +329,8 @@ export interface ActionDeleteResult {
      * delete. Empty when the platform removed them with the parent.
      */
     stepInstancesRemaining: string[];
+    /** False when the step instances could not be read: an empty `stepInstancesRemaining` then proves nothing. */
+    stepInstancesChecked: boolean;
     warnings: string[];
 }
 
@@ -1113,7 +1121,7 @@ export class ActionDesigner {
         if (!steps.ok) warnings.push(`Step instances could not be checked: ${steps.reason}.`);
         else if (stepInstancesRemaining.length) warnings.push(`${stepInstancesRemaining.length} step instance(s) of the action remain.`);
         this._logger.info(`Deleted action ${actionSysId}`);
-        return { sysId: actionSysId, scope, deleted: true, stepInstancesRemaining, warnings };
+        return { sysId: actionSysId, scope, deleted: true, stepInstancesRemaining, stepInstancesChecked: steps.ok, warnings };
     }
 
     // ------------------------------------------------------------
@@ -1205,7 +1213,8 @@ export class ActionDesigner {
         if (!options.wait) return { contextId, status: "dispatched", state: "DISPATCHED", outputs: null };
 
         const expected = definition.outputs.map(o => o.name).filter(name => !name.startsWith("__"));
-        return this._waitForTest(contextId, actionSysId, expected, this._now() + timeout * 1000);
+        const completed = await this._waitForTest(contextId, actionSysId, expected, this._now() + timeout * 1000);
+        return { ...completed, sensitiveOutputs: sensitiveOutputNames(completed.outputs, definition.outputs) };
     }
 
     // ------------------------------------------------------------

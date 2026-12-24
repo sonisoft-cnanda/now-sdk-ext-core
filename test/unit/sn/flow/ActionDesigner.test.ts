@@ -795,10 +795,24 @@ describe('ActionDesigner', () => {
                 return undefined;
             };
             const result = await designer.deleteAction(ID);
-            expect(result).toEqual({ sysId: ID, scope: SCOPE, deleted: true, stepInstancesRemaining: [], warnings: [] });
+            expect(result).toEqual({ sysId: ID, scope: SCOPE, deleted: true, stepInstancesRemaining: [], stepInstancesChecked: true, warnings: [] });
             const stepQuery = fake.sent.find(r => r.path === `${TABLE}/sys_hub_step_instance`)?.query as Json;
             expect(stepQuery['sysparm_query']).toBe(`actionIN${ID},${'5'.repeat(32)}`);
             expect(methods().filter(m => m === 'delete')).toHaveLength(1);
+        });
+
+        it('says when step instances could not be checked, so an empty list is not read as proof', async () => {
+            withRow();
+            let gone = false;
+            fake.override = r => {
+                if (r.path === `${TABLE}/sys_hub_action_type_definition/${ID}`) { gone = true; return reply(null, 204); }
+                if (r.path === `${TABLE}/sys_hub_action_type_definition` && gone) return reply({ result: [] });
+                if (r.path === `${TABLE}/sys_hub_step_instance`) throw requestError(403);
+                return undefined;
+            };
+            const result = await designer.deleteAction(ID);
+            expect(result).toMatchObject({ stepInstancesRemaining: [], stepInstancesChecked: false });
+            expect(result.warnings.join()).toContain('could not be checked');
         });
 
         it('a row still readable after the delete is action_delete_unverified; leftover step instances are reported', async () => {
@@ -887,7 +901,7 @@ describe('ActionDesigner', () => {
                     runtimeRow({ __action_status__: { hasValue: false } })] });
             const result = await designer.testAction({ actionSysId: ID, inputs: { message: 'hello' }, wait: true });
             expect(result).toEqual({ contextId: CONTEXT, status: 'complete', state: 'COMPLETE',
-                outputs: { result: { value: 'hello', displayValue: 'hello', hasValue: true } } });
+                outputs: { result: { value: 'hello', displayValue: 'hello', hasValue: true } }, sensitiveOutputs: [] });
             expect(sleeps).toEqual([500]);
             const runtimeQuery = fake.sent.find(r => r.path === `${TABLE}/sys_flow_runtime_value`)?.query as Json;
             expect(runtimeQuery).toMatchObject({ sysparm_query: `context=${CONTEXT}^type=output`, sysparm_fields: 'context,type,value', sysparm_display_value: 'false' });

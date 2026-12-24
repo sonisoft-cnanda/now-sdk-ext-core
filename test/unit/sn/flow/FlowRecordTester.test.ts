@@ -487,10 +487,18 @@ describe('FlowRecordTester', () => {
         it('reads outputs from sys_flow_runtime_value when the context carries none', async () => {
             const result = await tester.testSubflow({ flowId: SUBFLOW_ID, inputs: { count: 3 } });
             expect(result.outputs).toEqual({ total: { value: '3', displayValue: '3' } });
+            expect(result.sensitiveOutputs).toEqual(['total']); // this definition declares no outputs
             const read = handler.get.mock.calls.find(call => call[0].path === '/api/now/table/sys_flow_runtime_value')?.[0];
             expect(read?.query).toMatchObject({ sysparm_query: `context=${CONTEXT_ID}^type=output`, sysparm_fields: 'context,type,value' });
             expect(read?.sensitive).toBe(true);
             expect(read?.requires).toBe(READ_ONLY);
+        });
+
+        it.each([['password2', ['total']], ['integer', []]])('classifies outputs by the sent definition: %s', async (type, expected) => {
+            gets[`/api/now/processflow/flow/${SUBFLOW_ID}`] = envelope({ ...subflowDefinition(), outputs: [{ name: 'total', type }] });
+            const result = await tester.testSubflow({ flowId: SUBFLOW_ID });
+            expect(body().flow).toMatchObject({ outputs: [{ name: 'total', type }] });
+            expect(result.sensitiveOutputs).toEqual(expected);
         });
 
         it('prefers outputs on the context row and rejects runtime rows of another context', async () => {

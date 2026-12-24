@@ -13,6 +13,7 @@ import { exactMatchQueryProblem, isFlowTransactionScope } from "./authoring/Flow
 import type { FlowDefinitionReadResult } from "./authoring/FlowAuthoringModels";
 import { BUILTIN_RECORD_TRIGGER_DEFINITIONS, triggerFamily } from "./authoring/FlowTriggers";
 import { httpStatusFromRequestError, readProcessFlowResult, summarizeRequestError } from "./ProcessFlowResult";
+import { sensitiveOutputNames } from "./FlowSensitivity";
 
 const FLOW_TABLE = "sys_hub_flow";
 const FLOW_FIELDS = "sys_id,name,type,sys_scope";
@@ -128,6 +129,11 @@ export interface FlowTestOutcome extends FlowTestResult {
     execution?: FlowTestExecution;
     /** Subflow outputs; null when none could be read. */
     outputs?: Record<string, unknown> | null;
+    /**
+     * Names in `outputs` whose value may be a credential, by the output types of the definition that was
+     * sent to run (`sensitiveOutputNames`). Set whenever `outputs` is; mask with `maskSensitiveOutputs`.
+     */
+    sensitiveOutputs?: string[];
     /** True when `wait` stopped at `timeoutSeconds`. The run was not cancelled. */
     timedOut?: boolean;
     /** Number of `sys_flow_context` reads made. */
@@ -557,7 +563,7 @@ export class FlowRecordTester {
 
         if (!classified.contextId) {
             outcome.contextReadError = "the test endpoint answered no context id; the run cannot be followed";
-            if (isSubflow) outcome.outputs = this._dispatchOutputs(result);
+            if (isSubflow) this._setOutputs(outcome, this._dispatchOutputs(result), definition);
             return outcome;
         }
 
@@ -577,7 +583,7 @@ export class FlowRecordTester {
                 outputs = runtime.outputs;
                 if (runtime.problem) outcome.outputsReadError = runtime.problem;
             }
-            outcome.outputs = outputs ?? null;
+            this._setOutputs(outcome, outputs ?? null, definition);
         }
         return outcome;
     }
@@ -629,6 +635,13 @@ export class FlowRecordTester {
             ? false
             : completed && (PASSED_STATES.has(state) || explicit === true) ? true : undefined;
         return { contextId, status: completed ? "completed" : "accepted", passed };
+    }
+
+    private _setOutputs(outcome: FlowTestOutcome, outputs: Record<string, unknown> | null, definition: Record<string, unknown>): void {
+        outcome.outputs = outputs;
+        if (!outputs) return;
+        const declared = [definition["outputs"], definition["flowOutputs"]].flatMap(list => (Array.isArray(list) ? list as unknown[] : []));
+        outcome.sensitiveOutputs = sensitiveOutputNames(outputs, declared);
     }
 
     private _dispatchOutputs(result: unknown): Record<string, unknown> | null {

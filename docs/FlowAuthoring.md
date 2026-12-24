@@ -276,6 +276,13 @@ Never print `before` / `after` of a sensitive change. `maskSensitiveChanges(chan
 copies with both replaced by `[redacted]` (or `mask`) on the sensitive entries; it does not modify
 its input.
 
+Exports and test runs follow the same rule. `FlowManifestExporter.export(id, { maskSensitive: true })` replaces
+values of password-typed, credential-named or untyped fields by `[redacted]` and lists them in `masked` (names
+only); replace them before replaying the manifest. A value that is just one data pill is kept. `testAction` and
+`testSubflow` list the outputs that may hold a credential in `sensitiveOutputs`; `maskSensitiveOutputs(outputs,
+sensitiveOutputs)` replaces them. The types come from the definition that was exported or sent to run, not from
+a second read. Text inside other values (scripts, URLs, comments) is not searched.
+
 ### FlowUpdater
 
 `FlowUpdater.apply` is the engine underneath. It takes a target, the definition you read, and a
