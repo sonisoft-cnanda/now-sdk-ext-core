@@ -1,10 +1,12 @@
 /**
- * Live test of background script rollback recording and cancelling (NSE-145, NSE-146).
+ * Live test of background script rollback recording and cancelling (NSE-145 to NSE-148).
  * Guarded like the flow suites: FLOW_AUTHORING_LIVE=1 and an allow-listed developer alias.
  */
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { BackgroundScriptExecutor } from '../../../../src/sn/BackgroundScriptExecutor';
 import { ClusterTransactionManager } from '../../../../src/sn/transaction/ClusterTransactionManager';
+import { ScriptRollbackManager } from '../../../../src/sn/rollback/ScriptRollbackManager';
+import { FixScriptRunner } from '../../../../src/sn/script/FixScriptRunner';
 import { TableAPIRequest } from '../../../../src/comm/http/TableAPIRequest';
 import { isScriptStoppedError } from '../../../../src/exception/ScriptStoppedError';
 import type { ScriptStoppedError } from '../../../../src/exception/ScriptStoppedError';
@@ -66,6 +68,49 @@ type Row = Record<string, string>;
         const running = (await new ClusterTransactionManager(live.instance).getTransactions()).filter(tx => JSON.stringify(tx).includes('sys.scripts'));
         expect(running).toEqual([]);
     }, 180000);
+
+    it('previews and rolls back an insert, an update and a delete, and refuses a second time', async () => {
+        const row = async (key: string): Promise<Row | undefined> => (await read('cmn_location', `name=${name}.${key}`, 'sys_id,street'))[0];
+        await executor.executeScript(`['kept', 'gone'].forEach(function (k) { var gr = new GlideRecord('cmn_location'); gr.initialize(); gr.setValue('name', '${name}.' + k); gr.setValue('street', 'before'); gr.insert(); });`);
+        const [kept, gone] = [await row('kept'), await row('gone')];
+        const run = await executor.executeScript(`${insert(`${name}.made`)}
+            var up = new GlideRecord('cmn_location'); up.get('${kept!.sys_id}'); up.setValue('street', 'after'); up.update();
+            var del = new GlideRecord('cmn_location'); del.get('${gone!.sys_id}'); del.deleteRecord();`, 'global', live.instance, { recordForRollback: true });
+        expect([await row('made') !== undefined, (await row('kept'))?.street, await row('gone')]).toEqual([true, 'after', undefined]);
+
+        const manager = new ScriptRollbackManager(live.instance);
+        const plan = await manager.previewRollback(run.executionHistoryId!);
+        console.log('plan', JSON.stringify({ ...plan, script: undefined }));
+        expect(plan.operations.filter(({ table: t }) => t === 'cmn_location').map(({ operation }) => operation).sort()).toEqual(['delete', 'insert', 'update']);
+        expect(plan.executedBy).toBe('admin');
+        expect((await row('kept'))?.street).toBe('after');
+
+        const result = await manager.runRollback(plan);
+        console.log('rolled back', result.progressId, result.rollbackContext.state);
+        expect(result.rolledBack).toBe(true);
+        expect(await row('made')).toBeUndefined();
+        expect((await row('kept'))?.street).toBe('before');
+        expect((await row('gone'))?.sys_id).toBe(gone!.sys_id);
+        await expect(manager.previewRollback(run.executionHistoryId!)).rejects.toThrow(/already rolled back/);
+    }, 240000);
+
+    it('plans and runs a stored fix script, which can be rolled back', async () => {
+        const made = (await table.post<{ result: Row }>('sys_script_fix', {}, { name: `${name} fix`, record_for_rollback: 'true', script: insert(`${name}.fix`) })).bodyObject.result.sys_id;
+        try {
+            const runner = new FixScriptRunner(live.instance);
+            const plan = await runner.plan(`${name} fix`);
+            expect(plan).toMatchObject({ sysId: made, scope: 'global', recordForRollback: true });
+            expect(await read('cmn_location', `name=${name}.fix`, 'sys_id')).toEqual([]);
+            const result = await runner.run(plan);
+            expect(result.output.join()).toMatch(/made [0-9a-f]{32}/);
+            expect(await read('cmn_location', `name=${name}.fix`, 'sys_id')).toHaveLength(1);
+            const manager = new ScriptRollbackManager(live.instance);
+            await manager.runRollback(await manager.previewRollback(result.executionHistoryId!));
+            expect(await read('cmn_location', `name=${name}.fix`, 'sys_id')).toEqual([]);
+        } finally {
+            await table.delete('sys_script_fix', made);
+        }
+    }, 240000);
 
     it('the session still works afterwards', async () => {
         expect((await executor.executeScript("gs.print('after')")).consoleResult.join()).toContain('after');
