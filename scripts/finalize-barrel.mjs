@@ -40,7 +40,7 @@ const DROP = ['./auth/NativeCredentials.js', './comm/http/SessionManager.js', '.
     './sn/metadata/internal/SlushbucketPage.js', './sn/metadata/internal/MetadataTables.js',
     './sn/metadata/internal/MetadataFormActions.js', './sn/metadata/internal/AccessControlWriters.js',
     './sn/flow/ProcessFlowResult.js', './util/GraphQLDocument.js',
-    './sn/script/internal/MarkerScriptRunner.js', './sn/rollback/internal/RollbackWorkerClient.js', './util/ScriptOutput.js'];
+    './sn/script/internal/MarkerScriptRunner.js', './sn/rollback/internal/RollbackWorkerClient.js', './sn/internal/TableReader.js', './util/TimeWindow.js', './util/ScriptOutput.js'];
 
 /** Curated exports ctix cannot express, declared in src/PublicApi.ts. */
 const APPEND = './PublicApi.js';
