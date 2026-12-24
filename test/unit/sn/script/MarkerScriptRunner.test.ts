@@ -5,6 +5,7 @@ import type { BackgroundScriptExecutionResult } from '../../../../src/sn/Backgro
 import { ServiceNowInstance } from '../../../../src/sn/ServiceNowInstance';
 import { denyLayer, installPolicy, resetPolicyForTests } from '../../../../src/policy/Policy';
 import { isPolicyRefusal, refusalFor } from '../../../../src/policy/PolicyRefusal';
+import { ScriptStoppedError } from '../../../../src/exception/ScriptStoppedError';
 import { ScriptScopeError } from '../../../../src/exception/ScriptScopeError';
 import { decodeScriptOutput } from '../../../../src/util/ScriptOutput';
 
@@ -62,6 +63,16 @@ describe('MarkerScriptRunner.run', () => {
     });
     it('passes policy refusals and scope errors through unchanged', async () => {
         for (const error of [refusalFor('execute', 'test'), new ScriptScopeError({ scope: 'x', reason: 'SCOPE_NOT_FOUND', problem: 'p', remediation: 'r' })]) {
+            execute.mockRejectedValueOnce(error);
+            await expect(new MarkerScriptRunner(instance).run({ script, marker: M })).rejects.toBe(error);
+        }
+    });
+    it('reads the answer of a script that completed although it was stopped, and passes every other stop on', async () => {
+        const stopped = (status: 'finished' | 'cancelled' | 'not_confirmed') => new ScriptStoppedError({ reason: 'timeout', timeoutMs: 1000, cancel: { status, message: '' }, ...(status === 'finished' ? { result: output([`${M}{"n":2}`]) } : {}) });
+        execute.mockRejectedValueOnce(stopped('finished'));
+        expect(await new MarkerScriptRunner(instance).run({ script, marker: M })).toMatchObject({ status: 'ok', envelope: { n: 2 } });
+        for (const status of ['cancelled', 'not_confirmed'] as const) {
+            const error = stopped(status);
             execute.mockRejectedValueOnce(error);
             await expect(new MarkerScriptRunner(instance).run({ script, marker: M })).rejects.toBe(error);
         }

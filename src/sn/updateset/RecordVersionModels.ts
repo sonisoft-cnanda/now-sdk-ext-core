@@ -12,7 +12,7 @@ export interface VersionedRecord {
 
 /** One version of a record. */
 export interface RecordVersion {
-    /** 1 is the newest. */
+    /** 1 is the newest; 0 when it is not among the newest 200. */
     number: number;
     sysId: string;
     /** `current` for the one in use. */

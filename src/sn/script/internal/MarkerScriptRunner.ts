@@ -1,4 +1,5 @@
 import { checkRequirement } from "../../../policy/Policy";
+import { isScriptStoppedError } from "../../../exception/ScriptStoppedError";
 import { policyRefusal } from "../../../policy/PolicyRefusal";
 import type { Verb } from "../../../policy/PolicyTypes";
 import { decodeScriptOutput } from "../../../util/ScriptOutput";
@@ -45,7 +46,8 @@ export class MarkerScriptRunner {
     /**
      * Run the script and read its last marker line.
      *
-     * @throws Error for invalid options (nothing is sent); policy refusals, `ScriptScopeError` and `ScriptStoppedError` unchanged.
+     * @throws Error for invalid options (nothing is sent); policy refusals, `ScriptScopeError` and `ScriptStoppedError` unchanged,
+     *         except for a script that completed although it was stopped: that one is read like any other.
      */
     public async run<T>(options: MarkerScriptOptions): Promise<MarkerScriptResult<T>> {
         const { script, marker, scope = "global", declaredVerbs = [], recordForRollback, timeoutMs, signal } = options;
@@ -57,7 +59,14 @@ export class MarkerScriptRunner {
             const decision = checkRequirement({ verbs: ["execute", ...declaredVerbs.filter(verb => verb !== "execute")], target: "instance" });
             if (!decision.allowed) throw policyRefusal(decision);
         }
-        const raw = await new BackgroundScriptExecutor(this._instance, scope).executeScript(script, scope, this._instance, { recordForRollback, timeoutMs, signal });
+        let raw: BackgroundScriptExecutionResult;
+        try {
+            raw = await new BackgroundScriptExecutor(this._instance, scope).executeScript(script, scope, this._instance, { recordForRollback, timeoutMs, signal });
+        } catch (error) {
+            // It completed before the cancel took effect: its answer counts, and must not look like something to repeat.
+            if (!isScriptStoppedError(error) || error.cancel.status !== "finished" || !error.result) throw error;
+            raw = error.result;
+        }
         return { ...MarkerScriptRunner.extract<T>(raw, marker), ...(raw.executionHistoryId ? { executionId: raw.executionHistoryId } : {}), raw };
     }
 
