@@ -58,7 +58,7 @@ describe("read-only scripts", () => {
         expect(requirementForScript("gs.info('hi');").verbs).toEqual(["execute"]);
     });
 
-    it.each(["gs.getUser().savePreference('apps.current_app', 'global');", "gs.setCurrentApplicationId('global');"])(
+    it.each(["gs.getUser().savePreference('apps.current_app', 'global');", "gs.setCurrentApplicationId('global');", "new GlideUpdateManager2().saveRecord(gr);"])(
         "treats a persisted preference change as a write: %s", (script) => {
         expect(scanScript(script).verbs).toContain("write");
     });

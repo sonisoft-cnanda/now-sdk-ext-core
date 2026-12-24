@@ -33,3 +33,14 @@ await target.commit(set.sysId);
 - Every step is read back and nothing is sent twice. An `UpdateSetPromotionError` has a `reason`. With
   `outcome_unknown` the step may have been applied, or still be running: look at the set before trying again.
 - `inspectUpdateSetXml` says what a file holds without an instance.
+
+## Did everything arrive?
+
+```typescript
+const { sets } = await new UpdateSetComparison(sourceInstance, targetInstance).compare({ since: "14d" });
+```
+
+For each complete update set of the source: `matching`, `different` (with the updates and fields that differ),
+`not_committed`, `missing`, or `unknown` with a `reason`. A set is found by its origin, not by its name. Whatever cannot be
+read completely is `unknown`, never `missing`. Updates are compared as they were captured; what the records hold now is not
+looked at. Reads only.

@@ -45,6 +45,7 @@ const MUTATING_METHODS: ReadonlySet<string> = new Set([
     "setWorkflow", // disabling business rules is only ever done around a write
     "savePreference", // persists a sys_user_preference row
     "setPreference",
+    "saveRecord", // GlideUpdateManager2: writes a capture into the current update set
     "setCurrentApplicationId", // writes sys_update_set and updateSetForScope preferences
 ]);
 
