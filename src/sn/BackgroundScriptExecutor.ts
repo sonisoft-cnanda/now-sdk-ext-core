@@ -24,7 +24,7 @@ import { SessionManager } from "../comm/http/SessionManager";
 import { ScriptScopeError, ScriptScopeMatch, isScriptScopeError } from "../exception/ScriptScopeError";
 import { ScriptStoppedError, isScriptStoppedError } from "../exception/ScriptStoppedError";
 import { OwnTransactionCanceller } from "./transaction/OwnTransactionCanceller";
-import { decodeScriptOutput } from "../util/ScriptOutput";
+import { decodeScriptOutput, scriptOutputLines } from "../util/ScriptOutput";
 
 const EXECUTION_LINK = /sys_script_execution_history\.do\?sys_id=([0-9a-f]{32})/;
 const PLATFORM_ERROR = /^(?:Script execution error:|Script compilation error:|Javascript compiler exception:|KittyScript validation failed\b|Evaluator\.evaluateString\(\) problem:|Evaluator: (?:com|org)\.[\w.$]*(?:Error|Exception)\b)/;
@@ -35,7 +35,8 @@ const DEFAULT_CANCEL_WAIT_MS = 15_000;
  * starts with `*** Script: `, so a printed message that mentions an error is not one. Pure.
  */
 export function detectPlatformScriptError(output: string): string | null {
-    for (const line of String(output ?? "").split("\n")) {
+    // Not scriptOutputLines: it removes the prefix that tells a printed line from the platform's own.
+    for (const line of String(output ?? "").split(/<BR\s*\/?>|\n/i)) {
         const text = decodeScriptOutput(line);
         if (PLATFORM_ERROR.test(text)) return text.slice(0, 1000);
     }
@@ -311,6 +312,7 @@ export class BackgroundScriptExecutor {
             scriptResults: compositeResult.scriptResults,
             // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
             affectedRecords: affectedRecords,
+            output: scriptOutputLines(compositeResult.rawResult),
             executionHistoryId: EXECUTION_LINK.exec(responseXML)?.[1] ?? null,
             rollbackRequested: false,
             platformError: detectPlatformScriptError(compositeResult.rawResult),
@@ -767,6 +769,11 @@ export type BackgroundScriptExecutionResult = {
     consoleResult: string[];
     rawResult:string;
     scriptResults:ScriptExecutionOutputLine[];
+    /**
+     * The output, one entry per line, as plain text. Prefer it to `consoleResult` and `scriptResults`, which hold the page's
+     * own text: the lines of a run joined by `<BR/>`, HTML entities encoded.
+     */
+    output: string[];
     /** sys_id of the `sys_script_execution_history` row the page links to, null when it links none. */
     executionHistoryId: string | null;
     /** Whether a rollback context was asked for. Whether one was recorded is on the history row. */

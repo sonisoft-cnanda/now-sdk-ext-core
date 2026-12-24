@@ -93,6 +93,29 @@ describe('a run recorded for rollback', () => {
     });
 });
 
+describe('output', () => {
+    // A real page (dev528548) of: gs.print("one"); gs.print('two <b>&"q"'); gs.info("three\\nfour"); gs.print("  {&lt;}")
+    const real = '*** Script: one<BR/>*** Script: two &lt;b&gt;&amp;&quot;q&quot;<BR/>*** Script: three\nfour<BR/>*** Script:   {&amp;lt;}<BR/>';
+    it('is one plain line per line, with indentation and printed entities kept', async () => {
+        post.mockResolvedValue(reply(page(real)));
+        expect((await run()).output).toEqual(['one', 'two <b>&"q"', 'three', 'four', '  {&lt;}']);
+    });
+    it('keeps platform lines and blank lines between, and is empty for no output', async () => {
+        post.mockResolvedValue(reply(page('[CacheFlushLog] x<BR/>*** Script: a<BR/><BR/>*** Script: b<BR/>')));
+        expect((await run()).output).toEqual(['[CacheFlushLog] x', 'a', '', 'b']);
+        post.mockResolvedValue(reply(page('')));
+        expect((await run()).output).toEqual([]);
+    });
+    it('a marker line is found when more is printed after it on the same page line', async () => {
+        post.mockResolvedValue(reply(page('*** Script: NEX_PROBE:{&quot;a&quot;:&quot;&amp;lt;&quot;}<BR/>[Log] later<BR/>')));
+        expect(await new MarkerScriptRunner(instance).run({ script: "gs.print('NEX_PROBE:' + 1)", marker: 'NEX_PROBE:' })).toMatchObject({ status: 'ok', envelope: { a: '&lt;' } });
+    });
+    it('a platform error after printed lines on the same page line is still found', async () => {
+        post.mockResolvedValue(reply(page('*** Script: started<BR/>Script execution error: boom<BR/>')));
+        expect((await run()).platformError).toBe('Script execution error: boom');
+    });
+});
+
 describe('output detectors', () => {
     it.each([
         ['Script execution error: Script Identifier: null.null.script, Error Description: x', true], ['Script compilation error: missing ;', true], ['Javascript compiler exception: x', true],

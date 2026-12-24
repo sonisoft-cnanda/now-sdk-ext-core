@@ -89,7 +89,7 @@ export class FixScriptRunner {
             recordForRollback: plan.recordForRollback, quotaManagedTransaction: true, timeoutMs, signal: options.signal
         });
         return {
-            ...plan, output: result.consoleResult, executionHistoryId: result.executionHistoryId, platformError: result.platformError,
+            ...plan, output: result.output, executionHistoryId: result.executionHistoryId, platformError: result.platformError,
             cancelledByPlatform: result.cancelledByPlatform,
             warnings: timeoutMs > LOAD_BALANCER_MS ? ["ServiceNow's load balancers drop a request after about five minutes, so a longer script can run on without its result."] : []
         };
