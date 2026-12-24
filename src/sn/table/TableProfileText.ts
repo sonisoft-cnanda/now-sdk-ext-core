@@ -112,7 +112,7 @@ export class TableProfileText {
             next.push({ command: wording.choiceList(table), what: 'a long choice list in full' });
         }
 
-        if (has('acls')) next.push({ command: wording.acl(), what: 'one access control with its condition and script' });
+        if (has('acls') || profile.wildcardAcls?.acls.length) next.push({ command: wording.acl(), what: 'one access control with its condition and script' });
         const other = profile.form?.otherViews ?? [];
         // Only a view the command can be asked for by name: core accepts letters, digits and underscores.
         const askable = other.filter(view => /^\w+$/.test(view.name));
@@ -131,7 +131,9 @@ export class TableProfileText {
         const blocks = new Map<TableFacetId, string[]>();
         for (const id of wanted) {
             const facet = profile.facets.find(candidate => candidate.id === id);
-            if (!facet || facet.status === 'unavailable' || !facet.total) continue;
+            // A table with no access control of its own can still have the ones named for every table, which then decide.
+            const wild = id === 'acls' && (profile.wildcardAcls?.acls.length || profile.wildcardAcls?.others);
+            if (!facet || facet.status === 'unavailable' || !(facet.total || wild)) continue;
             const block = this.block(profile, facet, full, options.wording ?? PLAIN_WORDING);
             if (block.length > 0) blocks.set(id, block);
         }
@@ -191,13 +193,13 @@ export class TableProfileText {
         return assemble(kept, dropped);
     }
 
-    private acls(acls: TableAcl[], full: boolean): string[] {
+    private acls(acls: TableAcl[], full: boolean, rolesKnown: boolean): string[] {
         const name = Math.min(Math.max(...acls.map(acl => acl.name.length), 4) + 2, 44);
         const operation = Math.min(Math.max(...acls.map(acl => acl.operation.length), 5) + 2, 32);
         return acls.map(acl => {
             const notes = [
                 // A role this user may not read has no name: it is there by sys_id.
-                acl.roles.length > 0 ? acl.roles.map(role => (HIDDEN_ROLE.test(role) ? `a role hidden from this user (${role})` : role)).join(', ') : 'no role required',
+                acl.roles.length > 0 ? acl.roles.map(role => (HIDDEN_ROLE.test(role) ? `a role hidden from this user (${role})` : role)).join(', ') : rolesKnown ? 'no role required' : 'roles unknown',
                 acl.hasCondition ? 'has a condition' : '',
                 acl.hasScript ? 'has a script' : '',
                 acl.decisionType && acl.decisionType !== 'allow' ? `decision: ${acl.decisionType}` : '',
@@ -207,6 +209,11 @@ export class TableProfileText {
             ].filter(Boolean);
             return `  ${pad(acl.name, name)}${pad(acl.operation, operation)}${notes.join(' · ')}`;
         });
+    }
+
+    /** Whether an access control with no roles listed has none. */
+    private rolesKnown(profile: TableProfileResult): boolean {
+        return (profile.aclRolesRead ?? 'complete') === 'complete';
     }
 
     private behavior(items: TableBehaviorSummary[], table: string, full: boolean): string[] {
@@ -301,7 +308,7 @@ export class TableProfileText {
             const rest = profile.acls.length - listed.length;
             return [
                 title,
-                ...this.acls(listed, full),
+                ...this.acls(listed, full, this.rolesKnown(profile)),
                 ...(rest > 0 ? [`  ${rest} more, for single fields or replaced by a nearer one, are not listed: ${wording.show(table, 'acls')}`] : []),
                 ...this.wildcard(profile, full, wording)
             ];
@@ -403,12 +410,12 @@ export class TableProfileText {
             wild.tableOperations.length ? `the table: ${wild.tableOperations.join(', ')}` : '',
             wild.fieldOperations.length ? `fields without a rule of their own: ${wild.fieldOperations.join(', ')}` : ''
         ].filter(Boolean);
-        const decides = decided.length ? `They decide here for ${decided.join('; ')}` : `None decides here: ${table} or a parent has a rule for each operation they cover`;
+        const decides = decided.length ? `They decide here for ${decided.join('; ')}` : wild.acls.length === 0 ? 'Each is for one field or field type' : `None decides here: ${table} or a parent has a rule for each operation they cover`;
         const total = wild.acls.length + wild.others;
         // The brief says what they decide in one line: on a real table the list pushed the table's own rules out of the limit.
-        if (!full) return [`  ${total} more are for every table (named *) and decide only where ${chain} has no rule of its own. ${decides}. Listed with: ${wording.show(table, 'acls')}`];
+        if (!full) return [`  ${total}${profile.acls?.length ? ' more' : ''} are for every table (named *) and decide only where ${chain} has no rule of its own. ${decides}. Listed with: ${wording.show(table, 'acls')}`];
         const lines = [`  For every table (rules named * and *.*). One decides only where ${chain} has no rule of its own for the operation:`, `    ${decides}.`];
-        lines.push(...this.acls(wild.acls, full).map(line => `  ${line}`));
+        lines.push(...this.acls(wild.acls, full, this.rolesKnown(profile)).map(line => `  ${line}`));
         if (wild.others > 0) lines.push(`    Not listed: ${wild.others} named *.<field> or *.[type], for one field or field type on every table.`);
         return lines;
     }

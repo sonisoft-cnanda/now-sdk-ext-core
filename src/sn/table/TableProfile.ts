@@ -104,6 +104,7 @@ export class TableProfile {
     private async _acls(table: string, reader: TableReader, options: TableProfileOptions, result: TableProfileResult, facets: Map<TableFacetId, TableFacet>): Promise<void> {
         const access = await new TableAccessControls(this._instance, reader).read(table, { includeInactive: options.includeInactive });
         result.acls = access.acls;
+        result.aclRolesRead = access.rolesRead;
         if (access.wildcard) result.wildcardAcls = access.wildcard;
         if (access.hiddenRoles) result.hiddenRoles = access.hiddenRoles;
         result.warnings.push(...access.warnings);

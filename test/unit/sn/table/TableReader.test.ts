@@ -28,6 +28,13 @@ describe('TableReader', () => {
         expect(fake.calls).toHaveLength(2);
     });
 
+    it('asks again after a failure: only an answer is kept', async () => {
+        fake.failures.t = 500;
+        await expect(reader.read('t', '', ['name'], 5)).rejects.toThrow('HTTP 500');
+        delete fake.failures.t;
+        expect(await reader.read('t', '', ['name'], 5)).toHaveLength(5);
+    });
+
     describe('readAll', () => {
         it('reads every row in pages ordered by sys_id', async () => {
             const result = await reader.readAll('t', '', ['name']);
@@ -49,6 +56,32 @@ describe('TableReader', () => {
             const result = await reader.readAll('t', '', ['name'], { max: 1200, pageSize: 500 });
             expect(result.rows).toHaveLength(1200);
             expect(result.truncated).toBe(true);
+        });
+
+        it('goes on past a window with hidden rows: a short page is not the end', async () => {
+            // As the instance does it: the limit first, then the rows this user may not read are left out; the total
+            // counts them. Here every tenth row is hidden, so no page is full.
+            const get = jest.mocked((await import('../../../../src/comm/http/TableAPIRequest')).TableAPIRequest.prototype.get);
+            const everything = rows(1300);
+            get.mockImplementation((async (_table: string, params: { sysparm_limit: number; sysparm_offset: number }) => ({
+                status: 200, headers: { 'x-total-count': '1300' },
+                bodyObject: { result: everything.slice(params.sysparm_offset, params.sysparm_offset + params.sysparm_limit).filter((_row, index) => index % 10 !== 0) }
+            })) as never);
+            const result = await new TableReader({} as ServiceNowInstance).readAll('t', '', ['name']);
+            expect(result.rows).toHaveLength(1170);
+            expect(result.truncated).toBe(false);
+            expect(get.mock.calls.map(call => (call[1] as { sysparm_offset: number }).sysparm_offset)).toEqual([0, 500, 1000]);
+            // The number of matches is asked for only where it is used.
+            expect(get.mock.calls[0][1]).not.toHaveProperty('sysparm_no_count');
+        });
+
+        it('asks for the number of matches even when the same window was read without it', async () => {
+            const get = jest.mocked((await import('../../../../src/comm/http/TableAPIRequest')).TableAPIRequest.prototype.get);
+            const fresh = new TableReader({} as ServiceNowInstance);
+            await fresh.read('t', 'ORDERBYsys_id', ['sys_id', 'name'], 500, 0);
+            await fresh.readAll('t', '', ['name']);
+            expect(get.mock.calls[0][1]).toHaveProperty('sysparm_no_count');
+            expect(get.mock.calls[1][1]).not.toHaveProperty('sysparm_no_count');
         });
 
         it('is not truncated when exactly max rows exist', async () => {
@@ -121,6 +154,13 @@ describe('TableReader', () => {
 
         it('leaves out a table whose parent was not returned: its columns are then not all known', async () => {
             fake.rows.sys_db_object = fake.rows.sys_db_object.filter(row => row.name !== 'sys_metadata');
+            await reader.prime(['sys_script', 'sys_ui_action_role']);
+            expect(reader.inventory('sys_script')).toBeUndefined();
+            expect(reader.inventory('sys_ui_action_role')).toBeDefined();
+        });
+
+        it('leaves out a table that came back without its parent field, or whose parent did', async () => {
+            delete fake.rows.sys_db_object.find(row => row.name === 'sys_metadata')!.super_class;
             await reader.prime(['sys_script', 'sys_ui_action_role']);
             expect(reader.inventory('sys_script')).toBeUndefined();
             expect(reader.inventory('sys_ui_action_role')).toBeDefined();

@@ -4,6 +4,7 @@ import { refusalFor } from '../../../../src/policy/PolicyRefusal';
 import { ServiceNowInstance } from '../../../../src/sn/ServiceNowInstance';
 import { TableAccessControls } from '../../../../src/sn/table/TableAccessControls';
 import { TableAccessResult, TableAcl } from '../../../../src/sn/table/TableAccessModels';
+import { TableReader } from '../../../../src/sn/table/internal/TableReader';
 import { FakeInstance, fakeTableApi, id, Row, tableRows } from './fixtures/fakeTableApi';
 
 const CONDITION = 'caller_id=javascript:gs.getUserID()';
@@ -127,7 +128,41 @@ describe('TableAccessControls', () => {
             expect(result.searched).toEqual(['incident']);
             expect(listed(result)).toEqual(['incident.number/read']);
             expect(result.counts).toMatchObject({ total: 1, shadowed: 0, byTable: [{ table: 'incident', count: 1, inherited: false }] });
-            expect(fake.callsTo('sys_security_acl')[0].query).toBe('name=incident^ORnameSTARTSWITHincident.^active=true^type.name=record^ORDERBYsys_id');
+        });
+
+        it('with includeInherited false, a rule of a parent still stands in front of the * rule', async () => {
+            add('incident', 'read');
+            const parent = add('task', 'write', ['itil']);
+            add('task.*', 'write');
+            for (const operation of ['read', 'write', 'delete']) add('*', operation);
+            add('*.*', 'write');
+            const own = await read('incident', { includeInherited: false });
+            expect(listed(own)).toEqual(['incident/read']);
+            expect(own.counts.total).toBe(1);
+            expect(own.wildcard).toEqual((await read('incident')).wildcard);
+            expect(own.wildcard).toMatchObject({ tableOperations: ['delete'], fieldOperations: [] });
+            expect(own.wildcard!.acls.find(entry => entry.name === '*' && entry.operation === 'write')).toMatchObject({ shadowed: true, shadowedBy: 'task' });
+            // The parent's roles are not asked for: it is not returned.
+            expect(fake.callsTo('sys_security_acl_role')[0].query).not.toContain(String(parent.sys_id));
+        });
+
+        it('with neither inherited nor * rules asked for, reads the table\'s own only', async () => {
+            await read('incident', { includeInherited: false, includeWildcard: false });
+            expect(fake.callsTo('sys_security_acl').map(call => call.query)).toEqual(['name=incident^ORnameSTARTSWITHincident.^active=true^type.name=record^ORDERBYsys_id']);
+        });
+
+        it('says whether the roles were all read', async () => {
+            add('incident', 'read', ['itil']);
+            expect((await read()).rolesRead).toBe('complete');
+            fake.failures.sys_security_acl_role = 403;
+            expect(await read()).toMatchObject({ rolesRead: 'failed', acls: [{ roles: [] }] });
+            delete fake.failures.sys_security_acl_role;
+            const readAll = TableReader.prototype.readAll;
+            jest.spyOn(TableReader.prototype, 'readAll').mockImplementation(async function (this: TableReader, table, ...rest) {
+                const result = await readAll.call(this, table, ...rest);
+                return table === 'sys_security_acl_role' ? { rows: [], truncated: true } : result;
+            });
+            expect(await read()).toMatchObject({ rolesRead: 'partial', acls: [{ roles: [] }] });
         });
 
         it('never returns task_sla.x or a sibling table\'s ACL for task or incident', async () => {

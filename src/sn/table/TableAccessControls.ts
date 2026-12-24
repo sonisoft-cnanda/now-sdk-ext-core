@@ -2,7 +2,7 @@ import { ServiceNowInstance } from '../ServiceNowInstance';
 import { flag, Row, SYS_ID, TableReader, text } from './internal/TableReader';
 import { TableHierarchy } from './TableHierarchy';
 import { TableReadError } from './TableReadError';
-import type { TableAccessOptions, TableAccessResult, TableAcl, TableWildcardAccess } from './TableAccessModels';
+import type { TableAccessOptions, TableAccessResult, TableAcl, TableAclRolesRead, TableWildcardAccess } from './TableAccessModels';
 import type { TableWarning } from './TableModels';
 
 const ACL = 'sys_security_acl';
@@ -51,12 +51,15 @@ export class TableAccessControls {
         const includeInactive = options.includeInactive === true;
         // Every name in the chain has passed the table-name pattern, so each is safe in an encoded query.
         const names = await this._hierarchy.names(table);
+        // The tables whose ACLs are returned, and the ones that are read. A rule named * decides only where the whole
+        // chain has none, so with the wildcards the chain is read even when only the table's own are returned.
         const searched = options.includeInherited === false ? names.slice(0, 1) : names;
-        const depth = (name: string): number => searched.indexOf(name);
+        const chain = options.includeWildcard === false ? searched : names;
+        const depth = (name: string): number => chain.indexOf(name);
         const warnings: TableWarning[] = [];
 
         // One query for the chain. The ACLs are the one read that cannot be done without: it throws.
-        const terms = [searched.map(name => `name=${name}^ORnameSTARTSWITH${name}.`).join('^OR')];
+        const terms = [chain.map(name => `name=${name}^ORnameSTARTSWITH${name}.`).join('^OR')];
         if (!includeInactive) terms.push('active=true');
         if (!anyType) terms.push(`type.name=${type}`);
         const found = await this._reader.readAll(ACL, terms.join('^'), ACL_FIELDS, { max: MAX_ACLS });
@@ -64,7 +67,7 @@ export class TableAccessControls {
             warnings.push({ code: 'truncated', sourceTable: ACL, message: `More than ${MAX_ACLS} access controls; the list is incomplete.` });
         }
 
-        const acls: TableAcl[] = [];
+        const applicable: TableAcl[] = [];
         const seen = new Set<string>();
         const unnamed = { operation: 0, type: 0 };
         for (const row of found.rows) {
@@ -85,15 +88,17 @@ export class TableAccessControls {
             if (seen.has(sysId)) continue;
             seen.add(sysId);
             // A reference whose name did not come back is listed by its sys_id, and the result says so.
-            if (!text(row['operation.name']) && text(row.operation)) unnamed.operation++;
-            if (!typeName && text(row.type)) unnamed.type++;
+            if (searched.includes(owner)) {
+                if (!text(row['operation.name']) && text(row.operation)) unnamed.operation++;
+                if (!typeName && text(row.type)) unnamed.type++;
+            }
             const adminOverrides = flag(row.admin_overrides);
-            acls.push({
+            applicable.push({
                 sysId,
                 name,
                 table: owner,
                 ...(field === undefined ? {} : { field }),
-                inherited: owner !== searched[0],
+                inherited: owner !== names[0],
                 operation: text(row['operation.name']) || text(row.operation),
                 type: typeName || text(row.type),
                 active,
@@ -111,12 +116,13 @@ export class TableAccessControls {
                     message: `The instance returned no ${reference} name for ${count} access control(s); they are listed with the ${reference}'s sys_id.` });
             }
         }
-        acls.sort((a, b) => depth(a.table) - depth(b.table) || rank(a) - rank(b) || (a.field ?? '').localeCompare(b.field ?? '') ||
+        applicable.sort((a, b) => depth(a.table) - depth(b.table) || rank(a) - rank(b) || (a.field ?? '').localeCompare(b.field ?? '') ||
             a.operation.localeCompare(b.operation) || a.type.localeCompare(b.type) || a.sysId.localeCompare(b.sysId));
 
-        this._shadow(acls, depth);
-        const wildcard = options.includeWildcard === false ? undefined : await this._wildcard(acls, { anyType, type, includeInactive }, warnings);
-        const hiddenRoles = await this._roles([...acls, ...(wildcard?.acls ?? [])], warnings);
+        this._shadow(applicable, depth);
+        const acls = applicable.filter(acl => searched.includes(acl.table));
+        const wildcard = options.includeWildcard === false ? undefined : await this._wildcard(applicable, { anyType, type, includeInactive }, warnings);
+        const { hidden: hiddenRoles, read: rolesRead } = await this._roles([...acls, ...(wildcard?.acls ?? [])], warnings);
 
         const byTable = searched.map((name, index) => ({ table: name, count: acls.filter(acl => acl.table === name).length, inherited: index > 0 }))
             .filter((entry, index) => index === 0 || entry.count > 0);
@@ -131,6 +137,7 @@ export class TableAccessControls {
                 fieldLevel: acls.filter(acl => acl.field !== undefined).length,
                 shadowed: acls.filter(acl => acl.shadowed).length
             },
+            rolesRead,
             ...(hiddenRoles.length ? { hiddenRoles } : {}),
             ...(wildcard ? { wildcard } : {}),
             status: warnings.length ? 'partial' : 'complete',
@@ -139,8 +146,9 @@ export class TableAccessControls {
     }
 
     /**
-     * The rules named `*` and `*.*`, and a count of the other `*.` rules. A table's own rules are the essential
-     * read; these are not: when they cannot be read a warning says so and the result has no `wildcard`.
+     * The rules named `*` and `*.*`, and a count of the other `*.` rules. `acls` are those of the whole chain, also when
+     * only the table's own are returned. A table's own rules are the essential read; these are not: when they cannot be
+     * read a warning says so and the result has no `wildcard`.
      */
     private async _wildcard(acls: TableAcl[], filter: { anyType: boolean; type: string; includeInactive: boolean }, warnings: TableWarning[]): Promise<TableWildcardAccess | undefined> {
         const terms = ['name=*^ORnameSTARTSWITH*.'];
@@ -223,14 +231,16 @@ export class TableAccessControls {
      * Puts the role names on the ACLs. When any part of the read fails every ACL is left with no roles and a
      * warning says they are missing: roles on some ACLs and not others would make the rest look unrestricted.
      */
-    private async _roles(acls: TableAcl[], warnings: TableWarning[]): Promise<string[]> {
+    private async _roles(acls: TableAcl[], warnings: TableWarning[]): Promise<{ hidden: string[]; read: TableAclRolesRead }> {
         const byAcl = new Map<string, Set<string>>(acls.map(acl => [acl.sysId, new Set<string>()]));
         const ids = [...byAcl.keys()];
         const unnamed = new Set<string>();
+        let read: TableAclRolesRead = 'complete';
         try {
             for (let at = 0; at < ids.length; at += ROLE_CHUNK) {
                 const batch = await this._reader.readAll(ACL_ROLE, `sys_security_aclIN${ids.slice(at, at + ROLE_CHUNK).join(',')}`, ROLE_FIELDS);
                 if (batch.truncated) {
+                    read = 'partial';
                     warnings.push({ code: 'truncated', sourceTable: ACL_ROLE, message: `Too many rows in ${ACL_ROLE} for these access controls; their roles are incomplete.` });
                 }
                 for (const row of batch.rows) {
@@ -247,11 +257,11 @@ export class TableAccessControls {
         } catch (error) {
             const warning = this._reader.warning(error, ACL_ROLE);
             warnings.push({ ...warning, message: `${warning.message} The access controls are listed without their roles: an empty roles list does not mean an ACL has none.` });
-            return [];
+            return { hidden: [], read: 'failed' };
         }
         for (const acl of acls) acl.roles = [...byAcl.get(acl.sysId) ?? []].sort((a, b) => a.localeCompare(b));
         // Not a warning: every ACL was read, and the role is there by sys_id. On a real instance one hidden role
         // marked the access controls of seven tables in eight as incomplete, which taught a reader to ignore the mark.
-        return [...unnamed].sort();
+        return { hidden: [...unnamed].sort(), read };
     }
 }

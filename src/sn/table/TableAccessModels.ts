@@ -1,7 +1,10 @@
 import type { TableWarning } from './TableModels';
 
 export interface TableAccessOptions {
-    /** Also return the ACLs named for the tables this one extends. Default true. */
+    /**
+     * Also return the ACLs named for the tables this one extends. Default true. Without them, `wildcard` still says
+     * what those rules decide with the whole chain taken into account.
+     */
     includeInherited?: boolean;
     /** Also return inactive ACLs, marked `active: false`. Default false. */
     includeInactive?: boolean;
@@ -31,7 +34,8 @@ export interface TableAcl {
     type: string;
     active: boolean;
     /**
-     * Role names, sorted; any one of them passes the ACL. Empty when the ACL has none. A role whose record the
+     * Role names, sorted; any one of them passes the ACL. Empty when the ACL has none, or when the result's
+     * `rolesRead` is not `complete`: the ACL may then have roles that were not read. A role whose record the
      * session may not read is listed by its sys_id, and the result's `hiddenRoles` names it.
      */
     roles: string[];
@@ -55,6 +59,12 @@ export interface TableAcl {
     shadowedBy?: string;
 }
 
+/**
+ * How much of the ACLs' roles was read: all, some, or nothing. Unless it is `complete`, an ACL with no roles listed is
+ * not known to have none.
+ */
+export type TableAclRolesRead = 'complete' | 'partial' | 'failed';
+
 /** The access controls named for a table and for the tables it extends. */
 export interface TableAccessResult {
     table: string;
@@ -75,6 +85,8 @@ export interface TableAccessResult {
         fieldLevel: number;
         shadowed: number;
     };
+    /** Whether the roles of these ACLs, and of the ones in `wildcard`, were all read. */
+    rolesRead: TableAclRolesRead;
     /**
      * sys_ids of roles an ACL requires whose record this session may not read, so that they have no name here.
      * Seen on a real instance as an administrator: one role, required by many ACLs, on seven tables of eight.

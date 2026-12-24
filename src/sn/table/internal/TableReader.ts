@@ -1,3 +1,4 @@
+import { totalOf } from '../../internal/ListTotal';
 import { TableAPIRequest } from '../../../comm/http/TableAPIRequest';
 import { gatedRead, REQUEST_GATE } from './RequestGate';
 import { isPolicyRefusal } from '../../../policy/PolicyRefusal';
@@ -24,8 +25,20 @@ export const flag = (value: unknown): boolean | undefined => {
     return ['true', '1'].includes(raw) ? true : ['false', '0'].includes(raw) ? false : undefined;
 };
 
+/**
+ * Whether a sys_db_object row came without its super_class, as it does when an access control on the field hides it.
+ * That is not a root table, whose super_class is there and empty: what the table inherits is then not known.
+ */
+export const parentHidden = (row: Row): boolean => row.super_class === undefined || row.super_class === null;
+
 /** Errors that mean the whole operation cannot continue: nothing read after them would be trustworthy. */
 const FATAL = /401|authentication|unauthorized|session|csrf|token|stale|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|fetch failed|No response|Body not XML/i;
+
+/** The rows of one read, and how many the query matches when that was asked for. */
+interface Window { rows: Row[]; total?: number }
+
+/** More levels than any table hierarchy has; a guard against a loop in the data. */
+const MAX_DEPTH = 25;
 
 /**
  * Reads configuration tables for the table module: explicit fields, stored values, no reference links, and one
@@ -35,12 +48,9 @@ const FATAL = /401|authentication|unauthorized|session|csrf|token|stale|ECONNREF
  * connection failure are rethrown; anything else becomes a TableReadError the caller can turn into a warning.
  * An empty result always means the instance returned no rows, never that the read failed.
  */
-/** More levels than any table hierarchy has; a guard against a loop in the data. */
-const MAX_DEPTH = 25;
-
 export class TableReader {
     private readonly _api: TableAPIRequest;
-    private readonly _reads = new Map<string, Promise<Row[]>>();
+    private readonly _reads = new Map<string, Promise<Window>>();
     private readonly _inventories = new Map<string, Set<string>>();
 
     private readonly _instance: ServiceNowInstance;
@@ -51,12 +61,19 @@ export class TableReader {
     }
 
     /** Up to `limit` rows. */
-    public read(table: string, query: string, fields: string[], limit: number, offset = 0): Promise<Row[]> {
-        const cacheKey = JSON.stringify([table, query, fields, limit, offset]);
+    public async read(table: string, query: string, fields: string[], limit: number, offset = 0): Promise<Row[]> {
+        return (await this._window(table, query, fields, limit, offset, false)).rows;
+    }
+
+    /** One window of a query, asked for once however often it is read. `count` asks for the number of matches too. */
+    private _window(table: string, query: string, fields: string[], limit: number, offset: number, count: boolean): Promise<Window> {
+        const cacheKey = JSON.stringify([table, query, fields, limit, offset, count]);
         let pending = this._reads.get(cacheKey);
         if (pending === undefined) {
-            pending = this._fetch(table, query, fields, limit, offset);
+            pending = this._fetch(table, query, fields, limit, offset, count);
             this._reads.set(cacheKey, pending);
+            // A failure is not an answer: the next caller asks again.
+            pending.catch(() => this._reads.delete(cacheKey));
         }
         return pending;
     }
@@ -64,6 +81,9 @@ export class TableReader {
     /**
      * Every matching row, read in pages ordered by sys_id. Stops at `max` rows and reports that it did: a result
      * cut short must never look complete.
+     *
+     * The instance applies the limit before it leaves out the rows the user may not read (it does so for
+     * sys_dictionary), so a short page is not the end: the number of matches it reports with the page decides.
      */
     public async readAll(table: string, query: string, fields: string[], options: { pageSize?: number; max?: number } = {}): Promise<{ rows: Row[]; truncated: boolean }> {
         const pageSize = options.pageSize ?? 500;
@@ -74,9 +94,9 @@ export class TableReader {
         for (let offset = 0; offset < max; offset += pageSize) {
             // The last page may be shorter than pageSize when max is not a multiple of it: compare with what was asked for.
             const size = Math.min(pageSize, max - offset);
-            const page = await this.read(table, ordered, selected, size, offset);
-            rows.push(...page);
-            if (page.length < size) return { rows, truncated: false };
+            const page = await this._window(table, ordered, selected, size, offset, true);
+            rows.push(...page.rows);
+            if (page.total === undefined ? page.rows.length < size : offset + size >= page.total) return { rows, truncated: false };
         }
         // Exactly `max` rows read: one more row decides whether anything was left behind.
         const next = await this.read(table, ordered, ['sys_id'], 1, max);
@@ -123,11 +143,12 @@ export class TableReader {
                 let row = byName.get(name);
                 while (row && names.length <= MAX_DEPTH) {
                     names.push(text(row.name));
+                    if (parentHidden(row)) return undefined;
                     const parent = text(row.super_class);
                     if (!parent) return names;
                     row = byId.get(parent);
                 }
-                // A parent that was not returned: the chain is not known, so neither are the columns.
+                // A parent that was not returned, as a row or as the reference to it: the chain is not known, so neither are the columns.
                 return undefined;
             };
             const chains = new Map(wanted.map(name => [name, chain(name)] as const).filter((entry): entry is readonly [string, string[]] => entry[1] !== undefined));
@@ -169,11 +190,12 @@ export class TableReader {
         return { code: 'request_failed', message: `Read failed${sourceTable ? ` for ${sourceTable}` : ''}. Check the connection and access to that table.`, sourceTable };
     }
 
-    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number): Promise<Row[]> {
+    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number, count: boolean): Promise<Window> {
         // A few at a time, and a read the instance put off (202) is asked again: see RequestGate.
         const response = await gatedRead(this._instance, () => this._api.get<{ result: unknown }>(table, {
             sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: limit, sysparm_offset: offset,
-            sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', sysparm_no_count: 'true'
+            sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true',
+            ...(count ? {} : { sysparm_no_count: 'true' })
         }));
         if (response?.status === 401) throw new Error(`Authentication failed (401) while reading ${table}.`);
         if (response?.status !== 200) {
@@ -190,6 +212,6 @@ export class TableReader {
         if (!Array.isArray(rows) || rows.some(row => row === null || typeof row !== 'object' || Array.isArray(row))) {
             throw new TableReadError({ code: 'malformed_response', message: `Invalid table response from ${table}.`, sourceTable: table });
         }
-        return rows as Row[];
+        return { rows: rows as Row[], total: count ? totalOf(response.headers) : undefined };
     }
 }

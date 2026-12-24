@@ -24,12 +24,15 @@ class Gate {
 
     public async run<T>(task: () => Promise<T>): Promise<T> {
         if (this._running >= Math.max(1, REQUEST_GATE.limit)) await new Promise<void>(resolve => this._waiting.push(resolve));
-        this._running++;
+        else this._running++;
         try {
             return await task();
         } finally {
-            this._running--;
-            this._waiting.shift()?.();
+            // The place goes straight to the next in line. Freeing it first let a caller that arrived before the
+            // waiter woke take it as well, one over the limit.
+            const next = this._waiting.shift();
+            if (next) next();
+            else this._running--;
         }
     }
 }

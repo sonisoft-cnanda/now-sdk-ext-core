@@ -4,6 +4,7 @@ import { refusalFor } from '../../../../src/policy/PolicyRefusal';
 import { ServiceNowInstance } from '../../../../src/sn/ServiceNowInstance';
 import { TableProfile } from '../../../../src/sn/table/TableProfile';
 import { TableBehaviorSummary, TableFacet, TableFacetId, TableProfileOptions, TableProfileResult } from '../../../../src/sn/table/TableProfileModels';
+import { TableProfileText } from '../../../../src/sn/table/TableProfileText';
 import { FakeInstance, fakeTableApi, id, Row, tableRows } from './fixtures/fakeTableApi';
 
 /** The columns of the configuration tables the behaviour reader looks at before it queries them. */
@@ -249,6 +250,16 @@ describe('TableProfile', () => {
             expect(facet(profile, 'data_policies')).toMatchObject({ status: 'complete', total: 1 });
             expect(facet(profile, 'columns').total).toBe(5);
             expect(profile.status).toBe('partial');
+        });
+
+        it('carries on whether the roles of the access controls were read, and the text does not call them unrestricted', async () => {
+            expect((await describeTable({ facets: ['acls'], records: false })).aclRolesRead).toBe('complete');
+            fake.failures.sys_security_acl_role = 403;
+            const profile = await describeTable({ facets: ['acls'], records: false });
+            expect(profile.aclRolesRead).toBe('failed');
+            const text = new TableProfileText().render(profile).join('\n');
+            expect(text).toContain('roles unknown');
+            expect(text).not.toContain('no role required');
         });
 
         it('covers the columns, the access controls and the form too', async () => {

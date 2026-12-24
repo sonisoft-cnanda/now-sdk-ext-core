@@ -522,6 +522,35 @@ describe('TableProfileText', () => {
             expect(text({}, none)).not.toContain('For every table');
         });
 
+        it.each(['failed', 'partial'] as const)('says the roles are unknown, not that none is required, when reading them %s', read => {
+            const profile = withWildcard();
+            profile.acls!.forEach(entry => { entry.roles = []; });
+            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('no role required');
+            profile.aclRolesRead = read;
+            for (const show of [undefined, ['acls'] as TableFacetId[]]) {
+                const output = block(text({ show }, profile), 'ACCESS CONTROLS');
+                expect(output).toContain('roles unknown');
+                expect(output).not.toContain('no role required');
+            }
+            // The * rules, with every one listed.
+            expect(block(text({ show: ['acls'] }, profile), 'ACCESS CONTROLS')).toMatch(/\*\.\* +create +roles unknown/);
+            // Roles that were read are still named.
+            profile.acls![0].roles = ['itil'];
+            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('itil');
+        });
+
+        it('shows the * rules of a table that has no access control of its own or inherited', () => {
+            const profile = withWildcard();
+            profile.acls = [];
+            Object.assign(profile.facets.find(facet => facet.id === 'acls')!, { total: 0, byTable: [] });
+            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('  251 are for every table (named *) and decide only where');
+            expect(block(text({ show: ['acls'] }, profile), 'ACCESS CONTROLS')).toMatch(/\* +delete +admin/);
+            expect(text({}, profile)).toContain('nex acl show <sys_id>');
+            // Only rules for one field or field type: none of them is said to be replaced by one of the table's.
+            Object.assign(profile.wildcardAcls!, { acls: [], tableOperations: [], fieldOperations: [] });
+            expect(block(text({}, profile), 'ACCESS CONTROLS')).toContain('Each is for one field or field type.');
+        });
+
         it('says a role is hidden from the user where it has only a sys_id', () => {
             const profile = incidentProfile();
             profile.acls![0].roles = ['b05947ca0a0a0aa700fdef030c6bca07', 'itil'];

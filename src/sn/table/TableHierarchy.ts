@@ -1,5 +1,5 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
-import { flag, Row, SYS_ID, TABLE_NAME, TableReader, text } from './internal/TableReader';
+import { flag, parentHidden, Row, SYS_ID, TABLE_NAME, TableReader, text } from './internal/TableReader';
 import { TableReadError } from './TableReadError';
 import type { TableAccess, TableDisplayField, TableHierarchyOptions, TableIdentity, TableRef, TableWarning } from './TableModels';
 
@@ -26,7 +26,7 @@ export class TableHierarchy {
 
     /**
      * The table and every table it extends, the table first. Throws a TableReadError when the table does not exist
-     * or cannot be read, when a parent is missing, or when the chain is cyclic or deeper than 32: a partial chain
+     * or cannot be read, when a parent is missing or hidden, or when the chain is cyclic or deeper than 32: a partial chain
      * would make every inherited thing look absent.
      */
     public async chain(table: string): Promise<Row[]> {
@@ -50,6 +50,12 @@ export class TableHierarchy {
             }
             seen.add(name);
             chain.push(row);
+            if (parentHidden(row)) {
+                throw new TableReadError({
+                    code: 'permission_denied', sourceTable: 'sys_db_object',
+                    message: `The instance did not return which table ${name} extends (sys_db_object.super_class); an access control may hide it. What ${table} inherits is not known.`
+                });
+            }
             const parent = text(row.super_class);
             if (!parent) return chain;
             if (!SYS_ID.test(parent)) {

@@ -19,6 +19,17 @@ beforeEach(() => {
 });
 
 describe('TableHierarchy', () => {
+    it('does not take a table whose parent is hidden for a root table', async () => {
+        // An access control on the field: the row comes back without it.
+        delete table('incident').super_class;
+        const error = await hierarchy.chain('incident').catch(e => e);
+        expect(isTableReadError(error)).toBe(true);
+        expect(error.message).toContain('did not return which table incident extends');
+        await expect(hierarchy.chain('u_major_incident')).rejects.toThrow('What u_major_incident inherits is not known');
+        // Empty is an answer: a root table.
+        expect(await hierarchy.names('task')).toEqual(['task']);
+    });
+
     describe('chain', () => {
         it('returns the table and every table it extends, the table first', async () => {
             expect(await hierarchy.names('u_major_incident')).toEqual(['u_major_incident', 'incident', 'task']);

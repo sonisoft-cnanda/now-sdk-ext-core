@@ -51,6 +51,21 @@ describe('EffectiveSchema', () => {
         expect(schema.status).toBe('complete');
     });
 
+    it('says where a column comes from when every class repeats its entry, as in the CMDB', async () => {
+        fake.rows.sys_db_object = tableRows(['cmdb_ci_server', 'cmdb_ci'], ['cmdb_ci', 'cmdb'], ['cmdb']);
+        fake.rows.sys_dictionary = [
+            column('cmdb', 'name'), column('cmdb_ci', 'name'), column('cmdb_ci_server', 'name', { mandatory: 'true' }),
+            column('cmdb_ci_server', 'used_for')
+        ];
+        fake.rows.sys_dictionary_override = [{ sys_id: id(next++), name: 'cmdb_ci_server', element: 'name', read_only_override: 'true', read_only: 'true' }];
+        const schema = await read('cmdb_ci_server');
+        // Defined where it first appears; the nearest entry's settings apply, and so does an override on the class.
+        expect(named(schema.columns, 'name')).toMatchObject({ definedOn: 'cmdb', inherited: true, mandatory: true, readOnly: true, overriddenOn: 'cmdb_ci_server' });
+        expect(named(schema.columns, 'used_for')).toMatchObject({ definedOn: 'cmdb_ci_server', inherited: false });
+        expect(schema.counts.byTable.map(entry => [entry.table, entry.count])).toEqual([['cmdb_ci_server', 1], ['cmdb', 1]]);
+        expect((await read('cmdb_ci_server', { ownOnly: true })).columns.map(entry => entry.name)).toEqual(['used_for']);
+    });
+
     it('leaves out the columns of tables outside the chain', async () => {
         expect((await read()).columns.map(entry => entry.name)).not.toContain('risk');
     });
@@ -66,7 +81,8 @@ describe('EffectiveSchema', () => {
     it('with ownOnly returns what the table itself defines', async () => {
         const schema = await read('incident', { ownOnly: true });
         expect(schema.columns.map(entry => entry.name)).toEqual(['caller_id', 'close_code', 'severity']);
-        expect(fake.callsTo('sys_dictionary')[0].query).toContain('nameINincident^');
+        // The chain is read all the same: an entry on the table itself does not make a column its own.
+        expect(fake.callsTo('sys_dictionary').every(call => call.query.includes('nameINincident,task^'))).toBe(true);
     });
 
     it('reads stored values of reference fields returned as objects', async () => {
@@ -200,6 +216,22 @@ describe('EffectiveSchema', () => {
             const usedFor = named((await read()).columns, 'used_for');
             expect(usedFor.choices).toEqual({ count: 2, table: 'cmdb_ci_service', kind: 'dropdown', allowsNone: false, values: [{ value: 'Production', label: 'Production' }, { value: 'Test', label: 'Test' }] });
             expect(fake.callsTo('sys_choice')).toHaveLength(2);
+        });
+
+        it('takes a list lent by another column in the same hierarchy from the choices already read', async () => {
+            fake.rows.sys_dictionary.push(column('incident', 'u_first_state', { choice: '3', choice_table: 'task', choice_field: 'state' }),
+                column('incident', 'u_impact', { choice: '1', choice_table: 'incident', choice_field: 'priority' }));
+            fake.rows.sys_choice = [
+                choice('task', 'state', '1', 'Open'), choice('task', 'state', '3', 'Closed'),
+                // The child's own list for state is not the one named.
+                choice('incident', 'state', '6', 'Resolved'),
+                // incident has no list for priority itself: it inherits the one on task.
+                choice('task', 'priority', '1', 'Critical')
+            ];
+            const { columns } = await read();
+            expect(named(columns, 'u_first_state').choices).toEqual({ count: 2, table: 'task', kind: 'dropdown', allowsNone: false, values: [{ value: '1', label: 'Open' }, { value: '3', label: 'Closed' }] });
+            expect(named(columns, 'u_impact').choices).toMatchObject({ table: 'task', values: [{ value: '1', label: 'Critical' }] });
+            expect(fake.callsTo('sys_choice')).toHaveLength(1);
         });
 
         it('makes no second read when nothing is borrowed', async () => {

@@ -48,20 +48,24 @@ export class EffectiveSchema {
         const refs: TableRef[] = chain.map(row => ({ name: text(row.name), label: text(row.label), sysId: text(row.sys_id) }));
         const names = refs.map(ref => ref.name);
         const depth = (name: unknown): number => names.indexOf(text(name));
-        const tables = (options.ownOnly ? names.slice(0, 1) : names).join(',');
         const warnings: TableWarning[] = [];
 
         // The dictionary is the one read that cannot be done without: it throws.
-        const dictionary = await this._reader.readAll('sys_dictionary', `nameIN${tables}^elementISNOTEMPTY`, DICTIONARY_FIELDS, { max: MAX_COLUMNS });
+        const dictionary = await this._reader.readAll('sys_dictionary', `nameIN${names.join(',')}^elementISNOTEMPTY`, DICTIONARY_FIELDS, { max: MAX_COLUMNS });
         if (dictionary.truncated) {
             warnings.push({ code: 'truncated', sourceTable: 'sys_dictionary', message: `More than ${MAX_COLUMNS} dictionary entries; the column list is incomplete.` });
         }
 
         // The nearest definition of a column is the one that applies.
         const definitions = new Map<string, Row>();
+        // The table that brings the column in is the furthest one that has it. The CMDB repeats the entry of an
+        // inherited column on every class below: cmdb_ci_server has one of its own for each of its 112 columns, and
+        // taking the nearest called all of them defined there and none inherited.
+        const origins = new Map<string, string>();
         for (const row of dictionary.rows) {
             const name = text(row.element);
             const current = definitions.get(name);
+            if (depth(row.name) > depth(origins.get(name) ?? '')) origins.set(name, text(row.name));
             if (depth(row.name) >= 0 && (!current || depth(row.name) < depth(current.name))) definitions.set(name, row);
         }
 
@@ -73,25 +77,35 @@ export class EffectiveSchema {
         ]);
         // A column can take its list from another table's column (dictionary choice_table and choice_field):
         // cmdb_ci_server.used_for uses cmdb_ci_service.used_for. Those lists are outside the chain: one more read.
+        // Another column of a table in the chain can lend its list too, and those choices have been read.
+        const lentByChain = new Map<string, { table: string; field: string }>();
         const borrowed = new Map<string, { table: string; field: string }>();
         for (const [name, row] of definitions) {
             const source = { table: text(row.choice_table), field: text(row.choice_field) || name };
-            if (TABLE_NAME.test(source.table) && TABLE_NAME.test(source.field) && !names.includes(source.table)) borrowed.set(name, source);
+            if (TABLE_NAME.test(source.table) && TABLE_NAME.test(source.field)) {
+                if (!names.includes(source.table)) borrowed.set(name, source);
+                else if (source.field !== name) lentByChain.set(name, source);
+            }
         }
         const lent = borrowed.size === 0 ? [] : await this._optional('sys_choice',
             `nameIN${[...new Set([...borrowed.values()].map(source => source.table))].join(',')}^elementIN${[...new Set([...borrowed.values()].map(source => source.field))].join(',')}^language=${language}^inactive!=true`,
             CHOICE_FIELDS, MAX_CHOICES, warnings);
-        const nearest = (rows: Row[], element: string): Row[] => {
-            const matching = rows.filter(row => text(row.element) === element && depth(row.name) >= 0);
+        // The rows of the nearest table that has any, from `from` upwards: without it, from the table asked about.
+        const nearest = (rows: Row[], element: string, from = names[0]): Row[] => {
+            const matching = rows.filter(row => text(row.element) === element && depth(row.name) >= depth(from));
             const best = Math.min(...matching.map(row => depth(row.name)));
             return matching.filter(row => depth(row.name) === best);
         };
 
         const columns: EffectiveColumn[] = [];
         for (const [name, row] of definitions) {
-            const definedOn = text(row.name);
-            // Overrides apply from the table asked about up to, but not including, the table that defines the column.
-            const applicable = overrides.filter(entry => text(entry.element) === name && depth(entry.name) >= 0 && depth(entry.name) < depth(definedOn))
+            const definedOn = origins.get(name) ?? text(row.name);
+            // Decided after the whole chain is read: an entry on the table itself does not make a column its own.
+            if (options.ownOnly && definedOn !== names[0]) continue;
+            // Overrides apply from the table asked about up to, but not including, the table that defines the column,
+            // and not past the entry that applies: one nearer than an override has replaced it.
+            const applicable = overrides.filter(entry => text(entry.element) === name && depth(entry.name) >= 0
+                && depth(entry.name) < depth(definedOn) && depth(entry.name) <= depth(row.name))
                 .sort((a, b) => depth(a.name) - depth(b.name));
             const setting = (flagNames: string[], field: string, base: boolean): { value: boolean; from?: string } => {
                 const entry = applicable.find(candidate => on(candidate, ...flagNames));
@@ -100,7 +114,7 @@ export class EffectiveSchema {
             const mandatory = setting(['mandatory_override', 'override_mandatory'], 'mandatory', flag(row.mandatory) === true);
             const readOnly = setting(['read_only_override', 'override_read_only'], 'read_only', flag(row.read_only) === true);
             const defaultOverride = applicable.find(candidate => on(candidate, 'default_value_override', 'override_default_value'));
-            const fallback = this._default(row, definedOn, 'dictionary');
+            const fallback = this._default(row, text(row.name), 'dictionary');
             // An override with an empty value clears the inherited default.
             const fromOverride = defaultOverride ? this._default(defaultOverride, text(defaultOverride.name), 'override') : undefined;
             const columnDefault = defaultOverride ? fromOverride : fallback;
@@ -109,8 +123,10 @@ export class EffectiveSchema {
 
             const label = nearest(labels, name)[0];
             const source = borrowed.get(name);
+            const lender = lentByChain.get(name);
             // `NULL_OVERRIDE` is the platform's own marker row, not a value a record can hold.
-            const list = (source ? lent.filter(choice => text(choice.name) === source.table && text(choice.element) === source.field) : nearest(choices, name))
+            const list = (source ? lent.filter(choice => text(choice.name) === source.table && text(choice.element) === source.field)
+                : lender ? nearest(choices, lender.field, lender.table) : nearest(choices, name))
                 .filter(choice => text(choice.value) !== 'NULL_OVERRIDE');
             const maxLength = Number.parseInt(text(row.max_length), 10);
             // An inactive dictionary entry is not a column the platform offers. Checked against the platform's own

@@ -44,6 +44,27 @@ describe('the request gate', () => {
         expect(most).toBe(4);
     });
 
+    it('does not go over the limit when a call arrives as a place is handed on', async () => {
+        REQUEST_GATE.limit = 1;
+        const instance = {};
+        let running = 0;
+        let most = 0;
+        const read = (after?: () => void) => gatedRead(instance as ServiceNowInstance, async () => {
+            most = Math.max(most, ++running);
+            await tick();
+            running--;
+            after?.();
+            return ok;
+        });
+        let late: Promise<unknown> | undefined;
+        // Started in the microtasks around the first one's end, before the waiter runs.
+        const first = read(() => { late = Promise.resolve().then(() => undefined).then(() => read()); });
+        const second = read();
+        await Promise.all([first, second]);
+        await late;
+        expect(most).toBe(1);
+    });
+
     it('keeps a gate per instance: a busy instance does not hold up another', async () => {
         const busy = {};
         const never = (): Promise<IHttpResponse<{ result: unknown }>> => new Promise(() => undefined);

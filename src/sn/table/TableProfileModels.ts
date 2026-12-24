@@ -1,5 +1,5 @@
 import type { BehaviorCategory, BehaviorReference } from '../behavior/BehaviorModels';
-import type { TableAcl, TableWildcardAccess } from './TableAccessModels';
+import type { TableAcl, TableAclRolesRead, TableWildcardAccess } from './TableAccessModels';
 import type { TableFormResult } from './TableFormModels';
 import type { EffectiveColumn, TableIdentity, TableWarning } from './TableModels';
 
@@ -100,6 +100,11 @@ export interface TableProfileResult {
     acls?: TableAcl[];
     /** The rules named `*` and `*.*`, which are for every table, and which operations they decide for this one. */
     wildcardAcls?: TableWildcardAccess;
+    /**
+     * Whether the roles of `acls` and `wildcardAcls` were all read. Unless it is `complete`, an access control with no
+     * roles listed is not known to have none.
+     */
+    aclRolesRead?: TableAclRolesRead;
     /** sys_ids of roles an ACL requires that this session may not read by name; such a role is in `roles` by sys_id. */
     hiddenRoles?: string[];
     form?: TableFormResult;
