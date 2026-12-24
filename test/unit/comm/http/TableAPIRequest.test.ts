@@ -21,6 +21,7 @@ class MockRequestHandler {
     get = jest.fn<() => Promise<IHttpResponse<unknown>>>();
     post = jest.fn<() => Promise<IHttpResponse<unknown>>>();
     put = jest.fn<() => Promise<IHttpResponse<unknown>>>();
+    patch = jest.fn<() => Promise<IHttpResponse<unknown>>>();
     delete = jest.fn<() => Promise<IHttpResponse<unknown>>>();
 }
 
@@ -224,18 +225,15 @@ describe('TableAPIRequest', () => {
     });
 
     describe('PATCH', () => {
-        it('should construct correct URL with sys_id appended', async () => {
-            // Note: PATCH is defined on TableAPIRequest but not supported by
-            // ServiceNowRequest.executeRequest (no "patch" case in the switch).
-            // This test verifies the URL construction at the TableAPIRequest level.
+        it('sends the body to the record and returns the answer', async () => {
             mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
-            // The underlying _doRequest calls executeRequest which will
-            // return null for "patch" since it's not handled by the switch.
-            // _doRequest catches errors and returns null.
+            mockRequestHandler.patch.mockResolvedValue(mockSuccessResponse);
 
             const response = await tableAPI.patch('incident', 'xyz789', { priority: '1' });
-            // Since executeRequest has no case for 'patch', resp will be null
-            expect(response).toBeNull();
+
+            expect(response).toBe(mockSuccessResponse);
+            const callArgs = mockRequestHandler.patch.mock.calls[0][0] as any;
+            expect(callArgs).toMatchObject({ path: '/api/now/table/incident/xyz789', json: { priority: '1' } });
         });
     });
 

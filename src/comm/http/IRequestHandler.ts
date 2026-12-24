@@ -7,6 +7,8 @@ export interface IRequestHandler{
     post<T>(request: HTTPRequest) : Promise<IHttpResponse<T>> ;
     
     put<T>(request: HTTPRequest) : Promise<IHttpResponse<T>> ;
+    /** Optional, so that a handler written before PATCH was supported still satisfies this interface. */
+    patch?<T>(request: HTTPRequest) : Promise<IHttpResponse<T>> ;
 
     get<T>(request: HTTPRequest) : Promise<IHttpResponse<T>> ;
 

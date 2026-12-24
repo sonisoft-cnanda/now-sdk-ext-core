@@ -103,6 +103,16 @@ describe('SDK session renewal', () => {
         expect(request.auth.getSession()).toBe(second);
     });
 
+    it('sends PATCH with its body, once, and never answers null for a method it does not know', async () => {
+        const request = new ServiceNowRequest(new ServiceNowInstance({credential: credential()}));
+        await request.executeRequest({...read, method: 'PATCH', json: {state: '2'}});
+        const sent = jest.mocked(fetch).mock.calls.filter(([url]) => new URL(String(url)).pathname === read.path);
+        expect(sent).toHaveLength(1);
+        expect(sent[0][1]).toMatchObject({method: 'PATCH', body: JSON.stringify({state: '2'})});
+        await expect(request.executeRequest({...read, method: 'MERGE'})).rejects.toThrow(/not supported. Nothing was sent/);
+        await expect(request.executeRequest({...read, method: 'PATCH', json: {}, requires: undefined})).resolves.toMatchObject({status: 200});
+    });
+
     it('renews and retries a read once after a 401', async () => {
         const provider = jest.fn(async () => credential());
         const request = new ServiceNowRequest(new ServiceNowInstance({credential: credential(), credentialProvider: provider}));
