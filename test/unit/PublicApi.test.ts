@@ -223,6 +223,11 @@ function exportedNames(): string[] {
         expect(names).not.toContain('tableHierarchy');
     });
 
+    it('exports role grants', () => {
+        const names = exportedNames();
+        for (const name of ['RoleGrants', 'RoleChange', 'RoleChangePlan', 'RoleChangeResult', 'RoleGrantError']) expect(names).toContain(name);
+    });
+
     it('exports the visibility check and field behaviour', () => {
         const names = exportedNames();
         for (const name of ['VisibilityCheck', 'CatalogItemVisibility', 'KnowledgeVisibility', 'FieldBehavior', 'FieldBehaviorResult', 'FieldNameCheck']) expect(names).toContain(name);
