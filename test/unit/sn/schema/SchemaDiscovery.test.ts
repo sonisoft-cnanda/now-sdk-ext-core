@@ -307,7 +307,10 @@ describe('SchemaDiscovery - Unit Tests', () => {
             const serve = (tables: Record<string, (query: Record<string, string | number>) => IHttpResponse<unknown>>) => {
                 mockRequestHandler.get.mockImplementation((async (request: { path: string; query: Record<string, string | number> }) => {
                     const table = request.path.split('/').at(-1) as string;
-                    return (tables[table] ?? (() => createMockArrayResponse([])))(request.query);
+                    const response = (tables[table] ?? (() => createMockArrayResponse([])))(request.query);
+                    // As the request layer does: a status that is not 2xx is thrown, not returned.
+                    if (response.status >= 300) throw new Error(`Error during request. Status: ${response.status} Body: {}`);
+                    return response;
                 }) as never);
             };
             const queries = (table: string) => (mockRequestHandler.get.mock.calls as unknown as Array<[{ path: string; query: Record<string, string | number> }]>)
@@ -346,7 +349,7 @@ describe('SchemaDiscovery - Unit Tests', () => {
 
             it('throws when the columns cannot be read, where it used to return a table with none', async () => {
                 serve({ sys_db_object: () => createMockArrayResponse([{ sys_id: 't1', name: 'incident', label: 'Incident' }]), sys_dictionary: () => createErrorResponse(403) });
-                await expect(discovery.discoverTableSchema('incident')).rejects.toThrow('Could not read the columns of incident (sys_dictionary, HTTP 403).');
+                await expect(discovery.discoverTableSchema('incident')).rejects.toThrow('Error during request. Status: 403');
             });
 
             it('says so when business rules or UI policies cannot be read, where an empty list used to mean both', async () => {
@@ -556,12 +559,12 @@ describe('SchemaDiscovery - Unit Tests', () => {
 
         it('throws when the variables or the policies cannot be read, where it used to treat that as none', async () => {
             itemExists();
-            mockRequestHandler.get.mockResolvedValueOnce(createErrorResponse(403));
-            await expect(discovery.validateCatalogConfiguration('cat123')).rejects.toThrow('Could not read the variables of the catalog item (item_option_new, HTTP 403).');
+            mockRequestHandler.get.mockRejectedValueOnce(new Error('Error during request. Status: 403 Body: {}'));
+            await expect(discovery.validateCatalogConfiguration('cat123')).rejects.toThrow('Error during request. Status: 403');
             itemExists();
             mockRequestHandler.get.mockResolvedValueOnce(createMockArrayResponse([]));
-            mockRequestHandler.get.mockResolvedValueOnce(createErrorResponse(500));
-            await expect(discovery.validateCatalogConfiguration('cat123')).rejects.toThrow('Could not read the UI policies of the catalog item (catalog_ui_policy, HTTP 500).');
+            mockRequestHandler.get.mockRejectedValueOnce(new Error('Error during request. Status: 500 Body: {}'));
+            await expect(discovery.validateCatalogConfiguration('cat123')).rejects.toThrow('Error during request. Status: 500');
         });
 
         it('should return valid result for a clean catalog item', async () => {

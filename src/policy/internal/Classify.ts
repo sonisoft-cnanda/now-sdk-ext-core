@@ -182,9 +182,11 @@ const FLOOR: readonly FloorRule[] = [
     // it through, though that flag is documented as refusing ATF runs. A suite runs logic somebody else wrote.
     {
         why: "automated test suite run",
-        verbs: ["execute"],
+        // Both: a caller that declares the request a read must not lower it to execute alone.
+        verbs: ["write", "execute"],
         methods: NOT_GET,
-        matches: (p) => pathMatches(/\/api\/+sn_cicd\/+testsuite\/+run(?![\w-])/i)(p),
+        // The endpoint also answers at its versioned address, /api/sn_cicd/v1/testsuite/run.
+        matches: (p) => pathMatches(/\/api\/+sn_cicd\/+(?:v\d+\/+)?testsuite\/+run(?![\w-])/i)(p),
     },
     {
         why: "flow designer debug run",

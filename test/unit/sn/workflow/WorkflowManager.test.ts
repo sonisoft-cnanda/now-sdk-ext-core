@@ -591,7 +591,16 @@ describe('WorkflowManager - Unit Tests', () => {
                     activities: [{ name: 'Approve' }, { name: 'Approve' }, { name: 'End' }],
                     transitions: [transition]
                 })).rejects.toThrow(message);
+                // Nothing was created: half a workflow used to be left behind.
+                expect(mockRequestHandler.post).not.toHaveBeenCalled();
             }
+        });
+
+        it('takes an index given as a number, as a JSON spec may have it', async () => {
+            mockRequestHandler.post.mockReset();
+            for (const [sysId, name] of [['wf-1', 'N'], ['ver-1', 'N'], ['act-1', 'A'], ['act-2', 'B'], ['tr-1', 'T']]) mockRequestHandler.post.mockResolvedValueOnce(createMockPostResponse(sysId, name));
+            const result = await wfManager.createCompleteWorkflow({ name: 'N', table: 'incident', activities: [{ name: 'A' }, { name: 'B' }], transitions: [{ from: 0, to: 1 } as never] });
+            expect(result.transitionSysIds).toEqual(['tr-1']);
         });
 
         it('should reference activities by index when no id is provided', async () => {

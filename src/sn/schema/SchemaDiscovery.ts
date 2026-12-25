@@ -1,3 +1,4 @@
+import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { ServiceNowInstance } from "../ServiceNowInstance";
 import { Logger } from "../../util/Logger";
 import { ServiceNowRequest } from "../../comm/http/ServiceNowRequest";
@@ -423,6 +424,22 @@ export class SchemaDiscovery {
     }
 
     /**
+     * A read whose failure is an answer. The request layer throws for every status that is not 2xx, so a 403 on an
+     * optional part ended the whole call: the warning for it could not appear. A refusal by policy, a lost session
+     * (401) and a failure without a status (no connection) are not answers about this table, and are thrown.
+     */
+    private async _answered<T>(table: string, params: Record<string, string | number>, essential = false): Promise<IHttpResponse<{ result: T[] }>> {
+        try {
+            return await this._tableAPI.get<{ result: T[] }>(table, params);
+        } catch (error) {
+            const status = isPolicyRefusal(error) ? undefined : /\bstatus:? (\d{3})\b/i.exec((error as Error)?.message ?? '')?.[1];
+            // Of a part that cannot be done without, the instance's own message is what the caller needs.
+            if (!status || status === '401' || essential) throw error;
+            return { status: Number(status) } as IHttpResponse<{ result: T[] }>;
+        }
+    }
+
+    /**
      * Every row of a query, a page at a time, in a fixed order.
      *
      * These reads used to be one request with a limit of 500 or 1000 and no order: a longer list was cut with
@@ -435,11 +452,11 @@ export class SchemaDiscovery {
         const rows: T[] = [];
         const order = orderBy.split(',').map(field => `^ORDERBY${field}`).join('');
         for (let page = 0; page < SchemaDiscovery.PAGE_LIMIT; page++) {
-            const response: IHttpResponse<{ result: T[] }> = await this._tableAPI.get<{ result: T[] }>(table, {
+            const response: IHttpResponse<{ result: T[] }> = await this._answered<T>(table, {
                 sysparm_query: `${query}${order}`,
                 sysparm_limit: SchemaDiscovery.PAGE_SIZE,
                 sysparm_offset: page * SchemaDiscovery.PAGE_SIZE
-            });
+            }, essential);
             if (!response || response.status !== 200 || !Array.isArray(response.bodyObject?.result)) {
                 const message = `Could not read ${what} (${table}, HTTP ${response?.status ?? 'no response'}).`;
                 if (essential) throw new Error(message);
@@ -451,7 +468,7 @@ export class SchemaDiscovery {
             const total = totalOf(response.headers);
             if (total === undefined ? response.bodyObject.result.length < SchemaDiscovery.PAGE_SIZE : (page + 1) * SchemaDiscovery.PAGE_SIZE >= total) return rows;
         }
-        const next: IHttpResponse<{ result: T[] }> = await this._tableAPI.get<{ result: T[] }>(table, {
+        const next: IHttpResponse<{ result: T[] }> = await this._answered<T>(table, {
             sysparm_query: `${query}${order}`,
             sysparm_limit: 1,
             sysparm_offset: SchemaDiscovery.PAGE_LIMIT * SchemaDiscovery.PAGE_SIZE

@@ -22,8 +22,8 @@ import {
 
 /** A sys_id as stored: nearly always 32 hexadecimal characters, sometimes a name. Safe in a query and in a path. */
 const RECORD_ID = /^[A-Za-z0-9_]{1,32}$/;
-/** In an encoded query `^` starts a new term, and a line break ends the query. */
-const UNSAFE_NAME = /[\^\r\n]/;
+/** In an encoded query `^` starts a new term, a line break ends the query, and a `javascript:` value is evaluated on the instance. */
+const UNSAFE_NAME = /[\^\r\n]|^\s*javascript:/i;
 /** How many records of one name are listed when the name is ambiguous. */
 const MATCH_LIMIT = 5;
 
@@ -127,7 +127,7 @@ export class ScriptSync {
             return { failure: { message: `"${sysId}" is not a sys_id.`, error: 'Invalid sys_id' } };
         }
         if (!byId && (!scriptName || UNSAFE_NAME.test(scriptName))) {
-            return { failure: { message: `The name '${scriptName}' cannot be looked up safely: it is empty or contains ^ or a line break. Name the record by its sys_id.`, error: 'Unsafe name' } };
+            return { failure: { message: `The name '${scriptName}' cannot be looked up safely: it is empty, contains ^ or a line break, or starts with javascript:. Name the record by its sys_id.`, error: 'Unsafe name' } };
         }
         const usable = (row: ScriptRecord): boolean => typeof row.sys_id === 'string' && RECORD_ID.test(row.sys_id);
         if (byId) {

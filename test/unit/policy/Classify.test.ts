@@ -285,6 +285,7 @@ describe("tier 1 — automated test suite runs", () => {
         ["by sys_id", "/api/sn_cicd/testsuite/run"],
         ["with a trailing slash", "/api/sn_cicd/testsuite/run/"],
         ["with a doubled slash", "/api//sn_cicd/testsuite/run"],
+        ["at the versioned address", "/api/sn_cicd/v1/testsuite/run"],
         ["in another case", "/api/sn_cicd/TestSuite/Run"],
     ])("requires execute and write for a suite run %s", (_name, path) => {
         const r = req({ method: "POST", path, query: { test_suite_sys_id: "bfd1455b53001310b6d61901a0490e0c" } });
@@ -294,7 +295,7 @@ describe("tier 1 — automated test suite runs", () => {
 
     it("cannot be lowered by a caller that declares the run a read", () => {
         const r = req({ method: "POST", path: "/api/sn_cicd/testsuite/run", requires: READ_ONLY });
-        expect(classify(r).verbs.sort()).toEqual(["execute"]);
+        expect(classify(r).verbs.sort()).toEqual(["execute", "write"]);
     });
 
     it("leaves reading a run's progress and results alone", () => {

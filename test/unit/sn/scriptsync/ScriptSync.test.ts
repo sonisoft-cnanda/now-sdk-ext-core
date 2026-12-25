@@ -576,7 +576,7 @@ describe('ScriptSync - Unit Tests', () => {
             expect(mockRequestHandler.put).not.toHaveBeenCalled();
         });
 
-        it.each([['a caret', 'Set^ORactive=true'], ['a line break', 'Set\npriority'], ['nothing', '']])('refuses a name with %s before asking the instance', async (_label, name) => {
+        it.each([['a caret', 'Set^ORactive=true'], ['a line break', 'Set\npriority'], ['a script', 'JavaScript:gs.getUserID()'], ['nothing', '']])('refuses a name with %s before asking the instance', async (_label, name) => {
             const result = await scriptSync.pushScript({ ...options, scriptName: name });
             expect(result).toMatchObject({ success: false, error: 'Unsafe name' });
             expect(result.message).toContain('Name the record by its sys_id');

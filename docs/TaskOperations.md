@@ -107,8 +107,8 @@ async assignTask(options: AssignTaskOptions): Promise<TaskRecord>
 |----------|------|----------|-------------|
 | `table` | `string` | Yes | The table name (e.g., `"incident"`, `"sc_task"`) |
 | `recordSysId` | `string` | Yes | The sys_id of the record to assign |
-| `assignedTo` | `string` | Yes | The sys_id or user_name of the user to assign to |
-| `assignmentGroup` | `string` | No | Optional sys_id of the assignment group |
+| `assignedTo` | `string` | one of the two | User: a sys_id, or the exact user name or name. Looked up before the write; one that is missing or matches several is refused |
+| `assignmentGroup` | `string` | one of the two | Group: a sys_id or the exact name, looked up in the same way |
 
 #### Returns
 

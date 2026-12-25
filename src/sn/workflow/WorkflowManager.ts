@@ -439,6 +439,25 @@ export class WorkflowManager {
         this._logger.info(`Successfully published workflow version ${options.versionSysId}`);
     }
 
+    /** Every activity a transition or the start names must be exactly one of the spec's: by id, index or name. */
+    private _checkReferences(spec: CompleteWorkflowSpec): void {
+        const direct = new Set(spec.activities.flatMap((activity, index) => [String(index), ...(activity.id ? [activity.id] : [])]));
+        const check = (key: string, what: string): void => {
+            // A spec read from a JSON file may give an index as a number.
+            if (direct.has(String(key))) return;
+            const count = spec.activities.filter(activity => activity.name === key).length;
+            if (count > 1) throw new Error(`${what} '${key}' is the name of ${count} activities; give the activity an id and use that`);
+            if (count === 0) throw new Error(`${what} '${key}' not found in activity map`);
+        };
+        for (const transition of spec.transitions ?? []) {
+            check(transition.from, "Transition 'from' activity");
+            check(transition.to, "Transition 'to' activity");
+        }
+        if (!spec.publish) return;
+        if (!spec.startActivity) throw new Error('startActivity is required when publish=true');
+        check(spec.startActivity, 'Start activity');
+    }
+
     /**
      * Create a complete workflow from a single specification.
      * Orchestrates: create workflow -> create version -> create activities ->
@@ -464,6 +483,9 @@ export class WorkflowManager {
         }
 
         this._logger.info(`Creating complete workflow: ${spec.name}`);
+
+        // Before anything is created: a mistake found later leaves half a workflow on the instance.
+        this._checkReferences(spec);
 
         // Step 1: Create workflow
         if (onProgress) {
