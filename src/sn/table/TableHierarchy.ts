@@ -79,20 +79,27 @@ export class TableHierarchy {
      */
     public async search(term: string, options: TableSearchOptions = {}): Promise<TableSearchResult> {
         const wanted = (term ?? '').trim();
-        if (!wanted || wanted.length > 80 || /[\^\r\n]/.test(wanted)) {
-            throw new Error('A table search needs a term of 1 to 80 characters, without ^ or a line break.');
+        if (!wanted || wanted.length > 80 || /[\^\r\n]|^javascript:/i.test(wanted)) {
+            throw new Error('A table search needs a term of 1 to 80 characters, without ^ or a line break, that is not a script.');
         }
         const limit = Math.min(Math.max(Math.trunc(options.limit ?? SEARCH_DEFAULT), 1), SEARCH_MAX);
-        const rows = await this._reader.read('sys_db_object', `nameLIKE${wanted}^ORlabelLIKE${wanted}^ORDERBYname`,
-            ['sys_id', 'name', 'label', 'super_class', 'sys_scope.scope', 'is_extendable', 'number_ref.prefix'], SEARCH_READ + 1);
-        const truncated = rows.length > SEARCH_READ;
+        const fields = ['sys_id', 'name', 'label', 'super_class', 'sys_scope.scope', 'is_extendable', 'number_ref.prefix'];
+        const page = await this._reader.page('sys_db_object', `nameLIKE${wanted}^ORlabelLIKE${wanted}^ORDERBYname`, fields, SEARCH_READ);
+        // By the number of matches: rows this user may not read are left out of the page after the limit.
+        const truncated = page.total === undefined ? page.rows.length >= SEARCH_READ : page.total > SEARCH_READ;
+        // The page is the first ones by name. With more than that, the table called exactly what was asked for can
+        // come after them (`task` sorts after every table that starts with a to s), so it is read on its own.
+        const exact = truncated
+            ? await this._reader.read('sys_db_object', `name=${wanted}^ORlabel=${wanted}^ORDERBYname`, fields, SEARCH_MAX)
+            : [];
+        const rows = [...new Map([...exact, ...page.rows].map(row => [text(row.sys_id), row])).values()];
         const needle = wanted.toLowerCase();
         const where = (row: Row): TableMatch['matched'] | undefined => {
             const inName = text(row.name).toLowerCase().includes(needle);
             const inLabel = text(row.label).toLowerCase().includes(needle);
             return inName && inLabel ? 'both' : inName ? 'name' : inLabel ? 'label' : undefined;
         };
-        const found = rows.slice(0, SEARCH_READ).filter(row => TABLE_NAME.test(text(row.name)) && where(row) !== undefined);
+        const found = rows.filter(row => TABLE_NAME.test(text(row.name)) && where(row) !== undefined);
         const rank = (row: Row): number => {
             const name = text(row.name).toLowerCase();
             const label = text(row.label).toLowerCase();
