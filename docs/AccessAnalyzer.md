@@ -48,3 +48,28 @@ await roles.signInState("abel.tuter");       // locked out, inactive, web servic
 `rolesOf` needs the `user_admin` or `admin` role. `holdersOf` says whether a role was given directly or inherited, but not
 through what: the instance does not record it there, and `rolesOf` does. `signInState` says what the account itself
 prevents; it knows nothing about passwords, single sign-on or network rules. All of these only read.
+
+## Catalog and knowledge
+
+```typescript
+const check = new VisibilityCheck(instance);
+await check.catalogItem("Laptop", "abel.tuter");               // visible, and every user criterion with whether it is met
+await check.knowledge({ article: "KB0010004" }, "abel.tuter"); // access: contribute, read or none
+```
+
+The platform's own checks give the answer; the criteria explain it, and `notes` says when something else decides. Not
+available for and Cannot read go before everything else. Changes nothing; needs `execute` and the admin role.
+
+## Why is this field read-only, mandatory or hidden?
+
+```typescript
+const result = await new FieldBehavior(instance).explain("incident", sysId, "hold_reason");
+// result.mandatory: { onForm: "yes", onServer: "no" }; result.effects says through what
+```
+
+The dictionary, its overrides, data policies and UI policies, in the order they take effect, each condition tested on the
+record. A condition that runs a script or is about a change is not guessed: the answer is then `unknown`. Client scripts
+that name the field are listed, not run. Access controls are a separate question, for `checkAccess`.
+
+`checkFields(table, values)` finds names that are no field of the table. The platform ignores those without an error, so a
+write seems to succeed. It also finds conditions written as display text, which would be stored and match nothing.

@@ -498,7 +498,8 @@ base version and finding, and removes them; it only reads real findings.
 itself, by exporting its own set and loading it again, and restores the working set.
 
 `test/integration/sn/security/UserImpersonation_IT.test.ts`, `AccessAnalyzer_IT.test.ts` and `RolesAndRules_IT.test.ts` use
-the same opt-in and guard. They create a user, read as that user, and delete it.
+the same opt-in and guard. They create a user, read as that user, and delete it. `Visibility_IT.test.ts` also needs a
+knowledge base. Nobody can delete one, so it keeps `Automated test knowledge base (now-sdk-ext)`, inactive between runs.
 
 ### The guard
 

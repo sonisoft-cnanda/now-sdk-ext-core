@@ -188,7 +188,7 @@ try {
 - [Flow Authoring](./FlowAuthoring.md) - Create, edit, export, publish, test, copy and delete flows from a manifest; custom actions; why a flow ran
 - [Update Set Promotion](./UpdateSetPromotion.md) - Load or retrieve an update set, preview it, decide its problems and commit it
 - [Upgrade Review](./UpgradeReview.md) - List every customized file, and review what upgrades skipped
-- [Access Analyzer](./AccessAnalyzer.md) - Explain what a user may do with a record or field, which rules guard a field, how a user holds a role, and what stops a sign-in
+- [Access Analyzer](./AccessAnalyzer.md) - Explain what a user may do with a record or field, which rules guard a field, how a user holds a role, what stops a sign-in, who sees a catalog item or article, and why a field is read-only or hidden
 - [User Impersonation](./UserImpersonation.md) - Read as another user, on a session of its own that is always ended
 - [Record Recovery](./RecordRecovery.md) - List and restore deleted records; see what a delete would cascade to and what refers to a record; compare and revert versions; read field changes and journal
 - [Background Scripts](./BackgroundScripts.md) - Record a run for rollback and undo it, cancel a run on the instance when it is stopped, run a stored fix script
