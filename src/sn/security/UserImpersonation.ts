@@ -1,6 +1,8 @@
 import { ImpersonationError, endImpersonation } from "../../auth/SessionImpersonation";
 import type { ImpersonatedUser } from "../../auth/SessionImpersonation";
 import { SessionManager } from "../../comm/http/SessionManager";
+import { checkRequirement } from "../../policy/Policy";
+import { policyRefusal } from "../../policy/PolicyRefusal";
 import { Logger } from "../../util/Logger";
 import { exactMatchQueryProblem } from "../flow/authoring/FlowAuthoringModels";
 import { SYS_ID, TableReader } from "../internal/TableReader";
@@ -22,9 +24,12 @@ export class UserImpersonation {
      * when the function fails, and the object can then no longer be used.
      *
      * @param user A sys_id or an exact user name
-     * @throws ImpersonationError; `not_ended` when a session could not be proven to have ended
+     * @throws a policy refusal without `write`, which switching a user counts as; ImpersonationError; `not_ended` when a session could not be proven to have ended
      */
     public async withImpersonation<T>(user: string, run: (as: ServiceNowInstance, user: ImpersonatedUser) => Promise<T>): Promise<T> {
+        // It logs in and switches a session without the request layer, so the policy is asked here.
+        const decision = checkRequirement({ verbs: ["write"], target: "instance" });
+        if (!decision.allowed) throw policyRefusal(decision);
         const target = await this._resolve(user);
         const as = this._instance.impersonating(target.sysId);
         this._logger.info(`Impersonating ${target.userName}`);

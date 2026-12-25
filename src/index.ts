@@ -138,6 +138,8 @@ export * from './sn/scriptsync/ScriptSyncModels.js';
 export * from './sn/scriptsync/ScriptWatcher.js';
 export * from './sn/scripttracer/ScriptTracer.js';
 export * from './sn/scripttracer/ScriptTracerModels.js';
+export * from './sn/security/AccessAnalyzer.js';
+export * from './sn/security/AccessAnalyzerModels.js';
 export * from './sn/security/AclError.js';
 export * from './sn/security/AclManager.js';
 export * from './sn/security/AclModels.js';
