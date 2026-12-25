@@ -497,8 +497,8 @@ base version and finding, and removes them; it only reads real findings.
 `test/integration/sn/updateset/UpdateSetCompare_IT.test.ts` uses the same opt-in and guard. It compares one instance with
 itself, by exporting its own set and loading it again, and restores the working set.
 
-`test/integration/sn/security/UserImpersonation_IT.test.ts` and `AccessAnalyzer_IT.test.ts` use the same opt-in and guard.
-They create a user, read as that user, and delete it.
+`test/integration/sn/security/UserImpersonation_IT.test.ts`, `AccessAnalyzer_IT.test.ts` and `RolesAndRules_IT.test.ts` use
+the same opt-in and guard. They create a user, read as that user, and delete it.
 
 ### The guard
 
