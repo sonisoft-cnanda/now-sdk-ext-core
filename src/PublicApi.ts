@@ -58,3 +58,7 @@ export type { InitCredentialStoreResult } from './credentials/ensureShim.js';
 
 /** Enable direct alias lookup and renewal without installing the vendor SDK shim. */
 export { enableNativeCredentials } from './auth/NativeCredentials.js';
+
+// The functions behind UserImpersonation switch a session and must stay private: used alone, nothing would end it.
+export { ImpersonationError } from './auth/SessionImpersonation.js';
+export type { ImpersonatedUser, ImpersonationErrorCode } from './auth/SessionImpersonation.js';

@@ -9,6 +9,7 @@ import { sessionCredentials, SessionCredentials } from './CredentialProvider';
 import { invalidateGrant, isClientGrant } from './NativeCredentials';
 import { SessionAuthError } from './SessionAuthError';
 import { elevateSession, RoleElevationError } from './SessionElevation';
+import { assertImpersonationOpen, ImpersonationError, impersonateSession } from './SessionImpersonation';
 
 /** Ask the provider for a newer token this long before the current one expires. */
 const RENEW_BEFORE_SECONDS = 15 * 60;
@@ -74,6 +75,7 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
      */
     private async login(renewing: boolean): Promise<void> {
         try {
+            if (this._instance.impersonate) assertImpersonationOpen(this._instance);
             const provider = this._instance.credentialProvider;
             const credentials = sessionCredentials(provider
                 ? await provider()
@@ -98,7 +100,7 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
                 return;
             }
             if (isClientGrant(credentials)) {
-                if (this._instance.elevatedRoles?.length || !origin.startsWith('https://') ||
+                if (this._instance.elevatedRoles?.length || this._instance.impersonate || !origin.startsWith('https://') ||
                     credentials.token_type.toLowerCase() !== 'bearer' || !credentials.access_token) {
                     throw new SessionAuthError('NEX_AUTH_INVALID', 'Client credentials require HTTPS and a bearer token and cannot elevate a user session.');
                 }
@@ -121,6 +123,11 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
                 await elevateSession(session, roles);
                 this._logger.info(`Session elevated to ${roles.join(', ')}`);
             }
+            if (this._instance.impersonate) {
+                await impersonateSession(session, this._instance, this._instance.impersonate);
+                // A new login would silently be the own user again: an expired session has to fail instead.
+                this._pinned = true;
+            }
             this._requestHandler.setSession(session, this._instance);
             this._session = session;
             this._credentials = credentials;
@@ -128,7 +135,7 @@ export class NowSDKAuthenticationHandler implements IAuthenticationHandler {
             this._isLoggedIn = true;
         } catch (error: unknown) {
             this._isLoggedIn = false;
-            if (error instanceof SessionAuthError || error instanceof RoleElevationError) throw error;
+            if (error instanceof SessionAuthError || error instanceof RoleElevationError || error instanceof ImpersonationError) throw error;
             throw new SessionAuthError('NEX_AUTH_TEMPORARY', 'Session renewal failed. Check credential storage and instance connectivity, then retry.');
         }
     }

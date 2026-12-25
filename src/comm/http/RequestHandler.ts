@@ -33,6 +33,7 @@ export class RequestHandler implements IRequestHandler{
 
     /** Identity of the instance this handler serves. Set once, at construction. */
     private _boundInstanceId: number | undefined;
+    private _impersonating = false;
 
     /** Identity of the instance the current `_session` was minted for. Written with the session. */
     private _sessionInstanceId: number | undefined;
@@ -80,6 +81,7 @@ export class RequestHandler implements IRequestHandler{
 
     public bindInstance(instance: IServiceNowInstance){
         this._boundInstanceId = instance?.getInstanceId?.();
+        this._impersonating = Boolean((instance as { impersonate?: string } | undefined)?.impersonate);
     }
 
     /**
@@ -151,6 +153,11 @@ export class RequestHandler implements IRequestHandler{
         const requirement = classify(request);
         if (requirement.verbs.length === 0) {
             return;
+        }
+
+        if (this._impersonating) {
+            // Whatever the policy allows: a change made as another user would be recorded as theirs.
+            throw policyRefusal({ allowed: false, verbs: requirement.verbs, decidingLayer: "impersonation", remediation: "This session impersonates another user and is read-only: it can neither change anything nor run a script." });
         }
 
         const decision = checkRequirement(requirement);
