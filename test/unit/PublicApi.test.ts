@@ -217,6 +217,12 @@ function exportedNames(): string[] {
         for (const name of ['UpdateSetComparison', 'UpdateSetComparisonReport', 'SetComparison', 'RecaptureResult']) expect(names).toContain(name);
     });
 
+    it('exports the field rules and the role inspector', () => {
+        const names = exportedNames();
+        for (const name of ['FieldAccessRules', 'FieldAccessRulesResult', 'RoleInspector', 'RoleHolder', 'SignInState']) expect(names).toContain(name);
+        expect(names).not.toContain('tableHierarchy');
+    });
+
     it('exports the access analyzer', () => {
         const names = exportedNames();
         for (const name of ['AccessAnalyzer', 'AccessReport', 'CheckAccessOptions', 'AccessAnalyzerError', 'isAccessAnalyzerError', 'SavedAnalysis']) expect(names).toContain(name);

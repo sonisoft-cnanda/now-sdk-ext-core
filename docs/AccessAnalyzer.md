@@ -24,3 +24,27 @@ user, on an impersonated read-only session. Needs `execute` and the admin role, 
   possible, `readAsUser.reason` says why and the rest of the report stands.
 - `save` keeps the analysis in the Access Analyzer history and needs `write`. `listAnalyses` and `getAnalysis` read them.
 - An `AccessAnalyzerError` has a `reason`. Without the application the answer is `analyzer_unavailable`, never a guess.
+
+## Which rules guard a field
+
+```typescript
+const { operations } = await new FieldAccessRules(instance).forField("incident", "state");
+```
+
+Every access control rule on the table, its parents and the wildcards, nearest name first, and whether the platform uses
+it. Only the nearest name that has an active rule counts, for the table and for the field separately, and both have to be
+passed. `unclear` means that nearer rules cover only some records, or that rules exist that you may not read. This is
+configuration; for an answer about a user use `checkAccess`.
+
+## Roles and sign-in
+
+```typescript
+const roles = new RoleInspector(instance);
+await roles.rolesOf("abel.tuter", "itil");   // every way: { group: "Service Desk", roles: ["itil"] }
+await roles.holdersOf("itil");               // who has it, directly or not
+await roles.signInState("abel.tuter");       // locked out, inactive, web services only, ...
+```
+
+`rolesOf` needs the `user_admin` or `admin` role. `holdersOf` says whether a role was given directly or inherited, but not
+through what: the instance does not record it there, and `rolesOf` does. `signInState` says what the account itself
+prevents; it knows nothing about passwords, single sign-on or network rules. All of these only read.
