@@ -146,6 +146,7 @@ export * from './sn/security/AclManager.js';
 export * from './sn/security/AclModels.js';
 export * from './sn/security/FieldAccessRules.js';
 export * from './sn/security/RoleElevation.js';
+export * from './sn/security/RoleGrants.js';
 export * from './sn/security/RoleInspector.js';
 export * from './sn/security/UserImpersonation.js';
 export * from './sn/security/VisibilityCheck.js';

@@ -73,3 +73,18 @@ that name the field are listed, not run. Access controls are a separate question
 
 `checkFields(table, values)` finds names that are no field of the table. The platform ignores those without an error, so a
 write seems to succeed. It also finds conditions written as display text, which would be stored and match nothing.
+
+## Granting and revoking roles
+
+```typescript
+const grants = new RoleGrants(instance);
+const plan = await grants.plan({ action: "grant", role: "itil", kind: "group", recipients: ["Service Desk"] });
+// plan.changes, plan.skipped, plan.reaches: how many active users it affects, also through child groups
+const { changed, failed } = await grants.apply(plan);
+```
+
+`kind` is `user`, `group`, or `role` to put a role into another one. `apply` refuses a plan that no longer holds, and
+reads every change back, because the instance answers with success also when it did nothing. Only roles given directly
+are revoked; `inherited_only` means it comes through a group or another role. A role in a role is recorded in an update
+set (`target`); users and groups are data and are not. `unlockUser` unlocks a user and leaves a forced password change.
+Needs `write`, and the user_admin or admin role.
