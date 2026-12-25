@@ -46,7 +46,8 @@ export function pageOf(count: number, offset: number, limit: number, total?: num
 /** An encoded query with a sort order: ORDERBYsys_id is added when it has none, so that pages do not overlap. */
 export function inStableOrder(query: string): string {
     if (/(?:^|\^)ORDERBY/.test(query)) return query;
-    return query ? `${query}^ORDERBYsys_id` : 'ORDERBYsys_id';
+    const open = openEnded(query);
+    return open ? `${open}^ORDERBYsys_id` : 'ORDERBYsys_id';
 }
 
 /**
@@ -57,9 +58,20 @@ export function pagesBySysId(query: string): boolean {
     return !/(?:^|\^)ORDERBY/.test(query) && !/\^NQ/.test(query);
 }
 
+/**
+ * The query with nothing after its last condition: without the ^EQ that closes a stored filter (a condition after it
+ * would be ignored), and without a separator at the end. Two carets are a caret in a value, and stay.
+ */
+function openEnded(query: string): string {
+    const closed = query.replace(/(?<!\^)((?:\^\^)*)\^EQ\^?$/, '$1');
+    const carets = /\^*$/.exec(closed)[0].length;
+    return carets % 2 ? closed.slice(0, -1) : closed;
+}
+
 /** The query for the page after `sysId`, in sys_id order. */
 export function queryAfter(query: string, sysId: string): string {
-    return `${query ? `${query}^` : ''}sys_id>${sysId}^ORDERBYsys_id`;
+    const open = openEnded(query);
+    return `${open ? `${open}^` : ''}sys_id>${sysId}^ORDERBYsys_id`;
 }
 
 /** A failure to read a page: the response was not a list of records. Says the status and shape, never the body. */
@@ -71,6 +83,8 @@ export class RecordPageError extends Error {
 }
 
 const SYS_ID = /^[0-9a-f]{32}$/i;
+/** One that compares in code as it does in the database. */
+const FULL_ID = /^[0-9a-f]{32}$/;
 
 function text(value: unknown): string {
     if (value && typeof value === 'object') {
@@ -78,6 +92,12 @@ function text(value: unknown): string {
         return typeof inner === 'string' ? inner : '';
     }
     return typeof value === 'string' ? value : '';
+}
+
+/** What a cell says: of a reference the value, or the display value when that is what was asked for ({display_value, link}). */
+function shown(value: unknown): string {
+    const { display_value: display, value: stored } = (value ?? {}) as { display_value?: unknown; value?: unknown };
+    return typeof stored === 'string' ? stored : typeof display === 'string' ? display : '';
 }
 
 export interface ReadPagesOptions {
@@ -194,6 +214,12 @@ export class RecordPages {
             const pageTotal = totalOf(response.headers);
             // The first page's total is what matched; a page after a sys_id counts only what is left after it.
             if (pages === 1) total = pageTotal;
+            // An instance that ignored the condition gives the first page again, and would without end. Before anything of
+            // it is passed on.
+            const firstId = text(rows[0]?.sys_id);
+            if (after && FULL_ID.test(after) && FULL_ID.test(firstId) && firstId <= after) {
+                throw new RecordPageError(`The instance did not apply the condition for the next page of ${options.table} (records after sys_id ${after}). Give the query an order of its own, such as ORDERBYsys_created_on, to page by offset.`);
+            }
             const page = pageOf(rows.length, offset, options.pageSize, pageTotal);
             const given: Array<Record<string, unknown>> = [];
             // Rows of this window dealt with: all of them, unless maxRecords cuts the page.
@@ -223,6 +249,8 @@ export class RecordPages {
                 after = lastId;
                 offset = 0;
                 passed += rows.length;
+                // The cursor keeps earlier records out from here on.
+                seen.clear();
             } else {
                 // Cut in the caller's own order: which places the hidden records had is not known, so the next read may
                 // repeat a record and never skips one.
@@ -232,7 +260,8 @@ export class RecordPages {
             if (cut || !options.all || !page.more || read >= (options.maxRecords ?? Number.POSITIVE_INFINITY)) return finish(cut || page.more);
             // A table that keeps growing would never end the loop: stop well past what the first page counted. Counted
             // in places and not in pages: with many hidden records a page moves reading on by less than its window.
-            if (total !== undefined && passed > total + 10 * options.pageSize) return finish(true);
+            // Ten pages, or as many records again as there were: a long read of a busy log is not cut off for its growth.
+            if (total !== undefined && passed > total + Math.max(10 * options.pageSize, total)) return finish(true);
         }
     }
 }
@@ -300,7 +329,7 @@ export function checkRecordFile(file: string, format: RecordFileFormat, append: 
         throw new RecordFileError('is_directory', `The output file names a directory: ${resolved}. Give a file name.`);
     }
     if (append && format === 'json') {
-        throw new RecordFileError('append_json', 'A JSON array cannot be added to: appending works with JSON Lines (.jsonl) and CSV.');
+        throw appendJsonError();
     }
     if (exists && !append) {
         throw existsError(resolved);
@@ -309,9 +338,12 @@ export function checkRecordFile(file: string, format: RecordFileFormat, append: 
 }
 
 function csvCell(value: unknown): string {
-    const cell = typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : value && typeof value === 'object' ? text(value) : '';
+    const cell = typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : value && typeof value === 'object' ? shown(value) : '';
     return /[",\n\r]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
 }
+
+const appendJsonError = (): RecordFileError =>
+    new RecordFileError('append_json', 'A JSON array cannot be added to: appending works with JSON Lines (.jsonl) and CSV.');
 
 const existsError = (file: string): RecordFileError =>
     new RecordFileError('exists', `${file} already exists, and is not overwritten.`, ['Add these records to it (append).', 'Or write to another file.']);
@@ -362,6 +394,7 @@ export class RecordFile {
     public open(): void {
         if (this._fd !== undefined) return;
         if (this._closed) throw new Error(`${this.path} is closed.`);
+        if (this._append && this.format === 'json') throw appendJsonError();
         try {
             this._fd = (this._append ? this._openExisting() : undefined) ?? this._create();
         } catch (error) {
@@ -375,6 +408,7 @@ export class RecordFile {
         if (records.length === 0) return;
         this.open();
         let out = '';
+        let columnsNow = this._columns;
         switch (this.format) {
             case 'csv': {
                 if (!this._columns) {
@@ -384,9 +418,9 @@ export class RecordFile {
                     else if (!this._startsWithLine(header)) {
                         throw new RecordFileError('columns_differ', `The header of ${this.path} differs from the columns of these records (${header}); nothing was added to it.`);
                     }
-                    this._columns = wanted;
+                    columnsNow = wanted;
                 }
-                const columns = this._columns;
+                const columns = columnsNow;
                 for (const record of records) out += `${columns.map(column => csvCell(record[column])).join(',')}\n`;
                 break;
             }
@@ -402,6 +436,8 @@ export class RecordFile {
         // The first record must not continue the last line of a file that does not end in a line break.
         if (this._written === 0 && this.format !== 'json' && this._endsMidLine()) out = `\n${out}`;
         this._put(out);
+        // Only now: after a write that failed, the header is still to be written.
+        this._columns = columnsNow;
         this._written += records.length;
     }
 
@@ -441,7 +477,8 @@ export class RecordFile {
         try {
             // Exclusive ('x'), so that nothing that appeared since the check is written to, and no link is followed.
             // 'a' and not 'w', so that a write after a failed one was taken back lands at the end of the file.
-            const fd = fs.openSync(this.path, 'ax+');
+            // For this user only: it holds instance data, often in a shared directory such as /tmp.
+            const fd = fs.openSync(this.path, 'ax+', 0o600);
             this._created = true;
             return fd;
         } catch (error) {

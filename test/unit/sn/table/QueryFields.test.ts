@@ -72,6 +72,11 @@ describe('queryFields', () => {
         expect(queryFields(query)).toEqual({ fields, unread: [] });
     });
 
+    it('leaves the conditions of a related list alone: they are on another table', () => {
+        expect(queryFields('active=true^RLQUERYtask_sla.task,>=1^has_breached=true^ENDRLQUERY^priority=1'))
+            .toEqual({ fields: ['active', 'priority'], unread: ['RLQUERYtask_sla.task,>=1', 'has_breached=true', 'ENDRLQUERY'] });
+    });
+
     it('reads ^^ as a caret in a value, not as the start of a condition', () => {
         expect(conditions('short_description=a^^b^active=true')).toEqual(['short_description=a^b', 'active=true']);
         expect(queryFields('short_description=a^^decision=1^active=true')).toEqual({ fields: ['short_description', 'active'], unread: [] });
@@ -125,10 +130,16 @@ describe('checkFields', () => {
         expect(missing.notChecked[0]).toContain('the columns of sys_decision could not be read');
     });
 
-    it('reports the table as not checked when its columns cannot be read, or are incomplete', async () => {
+    it('with an incomplete column list, takes what was read as columns and only leaves the rest open', async () => {
+        const partial = jest.fn(async () => schema('incident', [column('active', 'task')], [{ code: 'permission_denied', message: '1 of the columns cannot be read', sourceTable: 'sys_dictionary' }]));
+        const check = await checkFields('incident', ['active', 'state'], partial);
+        expect(check.unknown).toEqual([]);
+        expect(check.schemaError).toBeUndefined();
+        expect(check.notChecked).toEqual(['state: state is not among the columns of incident that could be read, and not all of them could']);
+    });
+
+    it('reports the table as not checked when its columns cannot be read', async () => {
         expect((await checkFields('u_missing', ['a'], reader())).schemaError).toContain('Table u_missing was not found');
-        const partial = jest.fn(async () => schema('incident', [], [{ code: 'truncated', message: 'More than 20000 dictionary entries', sourceTable: 'sys_dictionary' }]));
-        expect((await checkFields('incident', ['a'], partial)).schemaError).toContain('incomplete');
     });
 });
 

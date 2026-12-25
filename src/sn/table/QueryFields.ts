@@ -63,9 +63,18 @@ export function queryFields(query: string | undefined): { fields: string[]; unre
         if (!fields.includes(field)) fields.push(field);
     };
 
+    // Between RLQUERY and ENDRLQUERY the conditions are on the related table, not on this one.
+    let related = false;
     for (const raw of conditions(query ?? '')) {
         const condition = raw.trim();
         if (condition === '' || condition === 'EQ') continue;
+        if (/^(?:OR|NQ)?RLQUERY/.test(condition)) related = true;
+        if (related) {
+            unread.push(condition);
+            if (/^ENDRLQUERY/.test(condition)) related = false;
+            continue;
+        }
+
         const sort = SORT.exec(condition);
         if (sort) {
             const field = sort[1].trim();
@@ -149,16 +158,14 @@ const reason = (error: unknown): string => (error instanceof Error ? error.messa
 export async function checkFields(table: string, names: string[], read: ColumnReader): Promise<FieldCheck> {
     const loaded = new Map<string, Promise<Map<string, EffectiveColumn>>>();
     const tablesRead: string[] = [];
+    const incomplete = new Set<string>();
     const columnsOf = (name: string): Promise<Map<string, EffectiveColumn>> => {
         let pending = loaded.get(name);
         if (pending === undefined) {
             tablesRead.push(name);
             pending = read(name).then(result => {
-                // Without the whole dictionary a column that is missing may only be unread.
-                if (result.warnings.some(warning => warning.sourceTable === 'sys_dictionary')) {
-                    throw new Error(`the column list of ${name} is incomplete`);
-                }
-
+                // Without the whole dictionary a column that is missing may only be unread. One that was read is a column.
+                if (result.warnings.some(warning => warning.sourceTable === 'sys_dictionary')) incomplete.add(name);
                 return new Map(result.columns.map(column => [column.name, column]));
             });
             loaded.set(name, pending);
@@ -196,6 +203,8 @@ export async function checkFields(table: string, names: string[], read: ColumnRe
                 // which reads a field of a table that extends the reference.
                 if ((index === 0 && segment === 'variables') || segment.startsWith('ref_')) {
                     check.notChecked.push(`${path}: ${segment} is not a column of ${current}, and may be a name the instance accepts in a query`);
+                } else if (incomplete.has(current)) {
+                    check.notChecked.push(`${path}: ${segment} is not among the columns of ${current} that could be read, and not all of them could`);
                 } else {
                     const suggestion = nearestColumn(segment, [...columns.keys()]);
                     check.unknown.push({ field: segment, path, table: current, ...(suggestion ? { suggestion } : {}) });

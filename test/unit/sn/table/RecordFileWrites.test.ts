@@ -59,6 +59,35 @@ describe('RecordFile and the disk', () => {
         expect(actual.readFileSync(file, 'utf8')).toBe('{"a":2}\n');
     });
 
+    it('writes the header with the next page when the first write failed', () => {
+        const file = path.join(dir, 'short.csv');
+        const out = new RecordFile(file, 'csv', false);
+        room = 3;
+        expect(() => out.write([{ a: '1' }])).toThrow('ENOSPC');
+        room = undefined;
+        out.write([{ a: '2' }]);
+        out.close();
+        expect(actual.readFileSync(file, 'utf8')).toBe('a\n2\n');
+    });
+
+    it('writes what a reference shows: its value, or its display value when only that came', () => {
+        const file = path.join(dir, 'display.csv');
+        const out = new RecordFile(file, 'csv', false);
+        out.write([{ caller_id: { display_value: 'Abel Tuter', link: 'https://x' }, group: { value: 'abc', link: 'https://x' }, none: null }]);
+        out.close();
+        expect(actual.readFileSync(file, 'utf8')).toBe('caller_id,group,none\nAbel Tuter,abc,\n');
+    });
+
+    it('creates a file that only this user can read, and does not add to a JSON array', () => {
+        const file = path.join(dir, 'own.json');
+        const out = new RecordFile(file, 'json', false);
+        out.write([{ a: 1 }]);
+        out.close();
+        expect(actual.statSync(file).mode & 0o077).toBe(0);
+        expect(() => new RecordFile(file, 'json', true).write([{ a: 2 }])).toThrow('A JSON array cannot be added to');
+        expect(JSON.parse(actual.readFileSync(file, 'utf8'))).toEqual([{ a: 1 }]);
+    });
+
     it('closes the file also when its end cannot be written', () => {
         const before = actual.readdirSync('/proc/self/fd').length;
         const out = new RecordFile(path.join(dir, 'end.json'), 'json', false);

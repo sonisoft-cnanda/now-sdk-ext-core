@@ -18,7 +18,8 @@ import {
     RecordFile,
     RecordFileError,
     RecordPageError,
-    RecordPages
+    RecordPages,
+    queryAfter
 } from '../../../../src/sn/table/RecordPages';
 import type { ServiceNowInstance } from '../../../../src/sn/ServiceNowInstance';
 
@@ -79,6 +80,27 @@ async function readAll(options: Partial<Parameters<RecordPages['read']>[0]> = {}
 }
 
 describe('pageOf, inStableOrder, pagesBySysId', () => {
+    it('puts the condition for the next page before the end marker of a stored filter', () => {
+        const next = `^sys_id>${'a'.repeat(32)}^ORDERBYsys_id`;
+        expect(queryAfter('active=true^EQ', 'a'.repeat(32))).toBe(`active=true${next}`);
+        expect(queryAfter('active=true^', 'a'.repeat(32))).toBe(`active=true${next}`);
+        // Two carets are a caret in a value: without them the next page would have another filter.
+        expect(queryAfter('short_descriptionENDSWITH^^', 'a'.repeat(32))).toBe(`short_descriptionENDSWITH^^${next}`);
+        expect(queryAfter('short_description=a^^EQ', 'a'.repeat(32))).toBe(`short_description=a^^EQ${next}`);
+        expect(inStableOrder('short_description=a^^')).toBe('short_description=a^^^ORDERBYsys_id');
+        expect(inStableOrder('active=true^EQ')).toBe('active=true^ORDERBYsys_id');
+    });
+
+    it('stops when the instance ignored the condition for the next page, where it would read the first one for ever', async () => {
+        rows = make(3);
+        get.mockImplementation((async () => ({ status: 200, headers: { 'x-total-count': '90' }, bodyObject: { result: make(3) } })) as never);
+        const onPage = jest.fn();
+        const read = new RecordPages(instance).read({ table: 'v_view', pageSize: 3, all: false, afterSysId: id(500), onPage });
+        await expect(read).rejects.toThrow('The instance did not apply the condition for the next page of v_view');
+        expect(onPage).not.toHaveBeenCalled();
+        serve();
+    });
+
     it('goes by the total, not by a short page', () => {
         expect(pageOf(20, 0, 20, 59)).toEqual({ count: 20, limit: 20, more: true, nextOffset: 20, offset: 0, total: 59 });
         expect(pageOf(19, 40, 20, 59)).toMatchObject({ more: false });
