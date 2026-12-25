@@ -142,6 +142,7 @@ export * from './sn/security/AclError.js';
 export * from './sn/security/AclManager.js';
 export * from './sn/security/AclModels.js';
 export * from './sn/security/RoleElevation.js';
+export * from './sn/security/UserImpersonation.js';
 export * from './sn/syslog/SyslogReader.js';
 export * from './sn/syslog/SyslogRecord.js';
 export * from './sn/task/TaskModels.js';

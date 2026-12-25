@@ -194,6 +194,8 @@ export class BackgroundScriptExecutor {
                 throw new Error(`Script Execution Request resulted in ${response.status}`);
             }
         } catch (error) {
+            // Nothing was sent, and callers branch on a refusal.
+            if (isPolicyRefusal(error)) throw error;
             // Unwrapped, so consumers can recognise it and show its remediation; its
             // message already says what went wrong and what to do.
             if (isScriptScopeError(error) || isScriptStoppedError(error)) {

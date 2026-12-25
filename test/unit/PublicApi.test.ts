@@ -217,6 +217,12 @@ function exportedNames(): string[] {
         for (const name of ['UpdateSetComparison', 'UpdateSetComparisonReport', 'SetComparison', 'RecaptureResult']) expect(names).toContain(name);
     });
 
+    it('exports read-only impersonation', () => {
+        const names = exportedNames();
+        for (const name of ['UserImpersonation', 'ImpersonationError', 'ImpersonatedUser']) expect(names).toContain(name);
+        for (const name of ['impersonateSession', 'endImpersonation']) expect(names).not.toContain(name);
+    });
+
     it('exports the upgrade review', () => {
         const names = exportedNames();
         for (const name of ['SkippedUpdateReview', 'SkippedFinding', 'SkippedUpdateError', 'isSkippedUpdateError', 'CustomizationInventory', 'CustomizationInventoryReport', 'compareCustomizations']) expect(names).toContain(name);

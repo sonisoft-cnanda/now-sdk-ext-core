@@ -243,6 +243,13 @@ const FLOOR: readonly FloorRule[] = [
         verbs: ["write"],
         matches: (p) => appClientRoute("(?:plugin/+(?:activate|repair|rollback)|loadDemoData|sync_apps)")(p),
     },
+    // The user a session acts as. Elevating a role (/impersonate/role) is not this.
+    {
+        why: "user impersonation (changes who a session is)",
+        verbs: ["write"],
+        methods: NOT_GET,
+        matches: (p) => pathMatches(/\/api\/+now\/+(?:v\d+\/+)?ui\/+impersonate\/+(?!role(?:[/;?#]|$))[^/;?#]+/i)(p),
+    },
     {
         why: "update set retrieve, preview or commit (CICD API)",
         verbs: ["write"],

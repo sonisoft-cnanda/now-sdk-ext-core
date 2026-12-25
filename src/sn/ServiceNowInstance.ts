@@ -32,6 +32,11 @@ export interface ServiceNowSettingsInstance {
      * not elevate to a role, or the elevation does not hold.
      */
     elevatedRoles?: string[];
+    /**
+     * sys_id of a user that every session for this instance impersonates, read-only. Not together with `elevatedRoles`.
+     * Use `UserImpersonation.withImpersonation`, which also ends the sessions.
+     */
+    impersonate?: string;
 }
 
 export class ServiceNowInstance implements IServiceNowInstance{
@@ -46,12 +51,18 @@ export class ServiceNowInstance implements IServiceNowInstance{
     public readonly credentialProvider: CredentialProvider | undefined;
     /** Roles every session elevates to at login; empty when none. */
     public readonly elevatedRoles: readonly string[];
+    /** sys_id of the user every session impersonates; undefined for the own user. */
+    public readonly impersonate: string | undefined;
 
     private readonly _instanceId:number = nextInstanceId++;
 
     constructor(snInstanceSettingsObj?:ServiceNowSettingsInstance | null){
         this.credentialProvider = snInstanceSettingsObj?.credentialProvider;
         this.elevatedRoles = Object.freeze(normalizeRoles(snInstanceSettingsObj?.elevatedRoles));
+        this.impersonate = snInstanceSettingsObj?.impersonate;
+        if (this.impersonate !== undefined && (!/^[0-9a-f]{32}$/.test(this.impersonate) || this.elevatedRoles.length)) {
+            throw new Error("impersonate must be a user's sys_id, without elevatedRoles");
+        }
         if(typeof snInstanceSettingsObj != 'undefined' && snInstanceSettingsObj != null){
             if(snInstanceSettingsObj.host){
                 this._host = snInstanceSettingsObj.host;
@@ -110,5 +121,13 @@ export class ServiceNowInstance implements IServiceNowInstance{
      */
     getInstanceId():number{
         return this._instanceId;
+    }
+
+    /** The same connection, for sessions that impersonate a user, read-only. End them with `UserImpersonation`. */
+    impersonating(userSysId: string): ServiceNowInstance {
+        return new ServiceNowInstance({
+            host: this._host, alias: this._alias, username: this._username, password: this._password, isDefault: this._isDefault,
+            credential: this._credential, credentialProvider: this.credentialProvider, impersonate: userSysId,
+        });
     }
 }
