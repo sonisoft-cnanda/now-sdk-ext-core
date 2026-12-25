@@ -217,6 +217,11 @@ function exportedNames(): string[] {
         for (const name of ['UpdateSetComparison', 'UpdateSetComparisonReport', 'SetComparison', 'RecaptureResult']) expect(names).toContain(name);
     });
 
+    it('exports the access analyzer', () => {
+        const names = exportedNames();
+        for (const name of ['AccessAnalyzer', 'AccessReport', 'CheckAccessOptions', 'AccessAnalyzerError', 'isAccessAnalyzerError', 'SavedAnalysis']) expect(names).toContain(name);
+    });
+
     it('exports read-only impersonation', () => {
         const names = exportedNames();
         for (const name of ['UserImpersonation', 'ImpersonationError', 'ImpersonatedUser']) expect(names).toContain(name);

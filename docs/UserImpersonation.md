@@ -6,7 +6,8 @@ const visible = await new UserImpersonation(instance).withImpersonation("abel.tu
 ```
 
 `withImpersonation` does what Impersonate User does in the UI, on sessions of its own. The caller's own session is never
-switched. It needs the `admin` or `impersonator` role, and the instance logs the impersonation.
+switched. It needs the `admin` or `impersonator` role, and a policy that allows `write`, because it changes who a session is. The
+instance logs the impersonation.
 
 - **Read-only.** Every request that could change something, or run a script, is refused with a policy refusal before it is
   sent, whatever policy is installed. A change made as another user would be recorded as theirs, and there is no option for it.

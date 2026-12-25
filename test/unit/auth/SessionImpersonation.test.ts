@@ -8,6 +8,7 @@ import { BackgroundScriptExecutor } from '../../../src/sn/BackgroundScriptExecut
 import { ServiceNowInstance } from '../../../src/sn/ServiceNowInstance';
 import { UserImpersonation } from '../../../src/sn/security/UserImpersonation';
 import { isPolicyRefusal } from '../../../src/policy/PolicyRefusal';
+import { allowAllLayer, denyLayer, installPolicy, resetPolicyForTests } from '../../../src/policy/Policy';
 import { classify } from '../../../src/policy/internal/Classify';
 
 const instanceUrl = 'https://example.service-now.com', ADMIN = 'a'.repeat(32), ABEL = 'b'.repeat(32);
@@ -129,6 +130,16 @@ describe('withImpersonation', () => {
         expect(await code(impersonation().withImpersonation(user, whoIs))).toBe(expected);
         expect(sent('POST', IMPERSONATE_USER_PATH)).toEqual([]);
     });
+});
+
+it('a policy without write refuses the switch before any session is made', async () => {
+    installPolicy([denyLayer('test', ['write']), allowAllLayer()]);
+    try {
+        expect(isPolicyRefusal(await impersonation().withImpersonation(ABEL, whoIs).catch((e: unknown) => e))).toBe(true);
+        expect(fetch).not.toHaveBeenCalled();
+    } finally {
+        resetPolicyForTests();
+    }
 });
 
 describe('an instance that impersonates', () => {
