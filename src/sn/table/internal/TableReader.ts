@@ -37,6 +37,22 @@ const FATAL = /401|authentication|unauthorized|session|csrf|token|stale|ECONNREF
 /** The rows of one read, and how many the query matches when that was asked for. */
 interface Window { rows: Row[]; total?: number }
 
+/** Every row a query matches, as far as this user may read them. */
+export interface AllRows {
+    rows: Row[];
+    /** True when more match than were asked for. */
+    truncated: boolean;
+    /** Rows the instance counted and did not return: this user may not read them. */
+    hidden: number;
+}
+
+/** The warning for rows of `table` that were counted and not returned, or none. `what` names them in the message. */
+export function hiddenRows(found: AllRows, table: string, what: string): TableWarning[] {
+    return found.hidden
+        ? [{ code: 'permission_denied', sourceTable: table, message: `${found.hidden} of the ${what} cannot be read by this user (${table}); they are not included.` }]
+        : [];
+}
+
 /** More levels than any table hierarchy has; a guard against a loop in the data. */
 const MAX_DEPTH = 25;
 
@@ -85,22 +101,27 @@ export class TableReader {
      * The instance applies the limit before it leaves out the rows the user may not read (it does so for
      * sys_dictionary), so a short page is not the end: the number of matches it reports with the page decides.
      */
-    public async readAll(table: string, query: string, fields: string[], options: { pageSize?: number; max?: number } = {}): Promise<{ rows: Row[]; truncated: boolean }> {
+    public async readAll(table: string, query: string, fields: string[], options: { pageSize?: number; max?: number } = {}): Promise<AllRows> {
         const pageSize = options.pageSize ?? 500;
         const max = options.max ?? 20000;
         const selected = fields.includes('sys_id') ? fields : ['sys_id', ...fields];
         const ordered = `${query}${query ? '^' : ''}ORDERBYsys_id`;
         const rows: Row[] = [];
+        let total: number | undefined;
         for (let offset = 0; offset < max; offset += pageSize) {
             // The last page may be shorter than pageSize when max is not a multiple of it: compare with what was asked for.
             const size = Math.min(pageSize, max - offset);
             const page = await this._window(table, ordered, selected, size, offset, true);
             rows.push(...page.rows);
-            if (page.total === undefined ? page.rows.length < size : offset + size >= page.total) return { rows, truncated: false };
+            total = page.total;
+            // What the instance counted and did not return is hidden from this user: the answer is not the whole one.
+            if (total === undefined ? page.rows.length < size : offset + size >= total) return { rows, truncated: false, hidden: Math.max((total ?? 0) - rows.length, 0) };
         }
+        // The number of matches settles it. The row at `max` may be a hidden one, with more behind it.
+        if (total !== undefined) return { rows, truncated: total > max, hidden: Math.max(Math.min(total, max) - rows.length, 0) };
         // Exactly `max` rows read: one more row decides whether anything was left behind.
         const next = await this.read(table, ordered, ['sys_id'], 1, max);
-        return { rows, truncated: next.length > 0 };
+        return { rows, truncated: next.length > 0, hidden: 0 };
     }
 
     /**
@@ -203,7 +224,7 @@ export class TableReader {
             throw new TableReadError({
                 code: status === 403 ? 'permission_denied' : status === 404 ? 'not_found' : 'request_failed',
                 message: status === 202
-                    ? `Reading ${table} was put off by the instance (HTTP 202) and did not complete after ${REQUEST_GATE.retryDelays.length} more tries. The instance is busy with this session's other requests; ask again.`
+                    ? `Reading ${table} was put off by the instance (HTTP 202) and did not complete after ${REQUEST_GATE.retryDelays.length} more tries. The instance is busy with this user's other requests; ask again.`
                     : `Reading ${table} failed (HTTP ${status ?? 'no response'}).`,
                 sourceTable: table
             });

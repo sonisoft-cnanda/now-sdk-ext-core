@@ -1,5 +1,5 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
-import { flag, Row, TABLE_NAME, TableReader, text } from './internal/TableReader';
+import { flag, Row, TABLE_NAME, hiddenRows, TableReader, text } from './internal/TableReader';
 import { TableHierarchy } from './TableHierarchy';
 import type { ColumnChoice, ColumnDefault, EffectiveColumn, EffectiveSchemaOptions, EffectiveSchemaResult, TableRef, TableWarning } from './TableModels';
 
@@ -55,6 +55,8 @@ export class EffectiveSchema {
         if (dictionary.truncated) {
             warnings.push({ code: 'truncated', sourceTable: 'sys_dictionary', message: `More than ${MAX_COLUMNS} dictionary entries; the column list is incomplete.` });
         }
+
+        warnings.push(...hiddenRows(dictionary, 'sys_dictionary', `columns of ${table}`));
 
         // The nearest definition of a column is the one that applies.
         const definitions = new Map<string, Row>();
@@ -205,6 +207,7 @@ export class EffectiveSchema {
         try {
             const result = await this._reader.readAll(table, query, fields, { max });
             if (result.truncated) warnings.push({ code: 'truncated', sourceTable: table, message: `More than ${max} rows in ${table} for this table; what depends on it is incomplete.` });
+            warnings.push(...hiddenRows(result, table, `rows of ${table} for this table`));
             return result.rows;
         } catch (error) {
             warnings.push(this._reader.warning(error, table));

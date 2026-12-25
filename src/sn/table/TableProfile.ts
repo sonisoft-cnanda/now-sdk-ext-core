@@ -6,7 +6,7 @@ import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { EffectiveSchema } from './EffectiveSchema';
-import { flag, Row, TableReader, text } from './internal/TableReader';
+import { flag, Row, hiddenRows, TableReader, text } from './internal/TableReader';
 import { TableAccessControls } from './TableAccessControls';
 import { TableForm } from './TableForm';
 import { TableHierarchy } from './TableHierarchy';
@@ -123,7 +123,11 @@ export class TableProfile {
         const form = await new TableForm(this._instance, reader).read(table, { view: options.view });
         result.form = form;
         // A view with no sections is a complete answer; only a failed or cut-off read makes the profile partial.
+        // A view that does not exist is neither, and has to be said: the form shown would be an empty one. A view that
+        // exists and has no sections here is an answer.
+        const missingView = form.warnings.filter(warning => warning.code === 'not_found' && warning.sourceTable === 'sys_ui_view');
         if (form.status === 'partial') result.warnings.push(...form.warnings);
+        else result.warnings.push(...missingView);
         facets.set('form', {
             ...this._meta('form'), status: form.status, total: form.sections.length,
             byTable: form.sections.length ? [{ table: form.sectionsFrom, count: form.sections.length, inherited: form.inherited }] : [],
@@ -176,6 +180,8 @@ export class TableProfile {
         const read = async (source: string, column: string, fields: string[]): Promise<Row[] | undefined> => {
             try {
                 const result = await reader.readAll(source, `${column}=global${active}`, [column, 'active', ...fields], { max: 2000 });
+                if (result.truncated) warnings.push({ code: 'truncated', sourceTable: source, message: `More than 2000 rows of ${source} for every table; the count is a lower bound.` });
+                warnings.push(...hiddenRows(result, source, `rows of ${source} for every table`));
                 // Checked on the values returned: an instance ignores a query term on a column it does not have.
                 return result.rows.filter(row => text(row[column]) === 'global' && (options.includeInactive || flag(row.active) !== false));
             } catch (error) {

@@ -66,6 +66,14 @@ describe('EffectiveSchema', () => {
         expect((await read('cmdb_ci_server', { ownOnly: true })).columns.map(entry => entry.name)).toEqual(['used_for']);
     });
 
+    it('is partial when the instance hid columns: the list is not the whole one', async () => {
+        fake.hidden = (table, row) => table === 'sys_dictionary' && row.element === 'state';
+        const schema = await read();
+        expect(schema.columns.map(entry => entry.name)).not.toContain('state');
+        expect(schema.status).toBe('partial');
+        expect(schema.warnings).toEqual([{ code: 'permission_denied', sourceTable: 'sys_dictionary', message: '1 of the columns of incident cannot be read by this user (sys_dictionary); they are not included.' }]);
+    });
+
     it('leaves out the columns of tables outside the chain', async () => {
         expect((await read()).columns.map(entry => entry.name)).not.toContain('risk');
     });

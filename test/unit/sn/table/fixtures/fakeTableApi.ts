@@ -11,6 +11,8 @@ export interface Call { table: string; query: string; fields: string[]; limit: n
 /** An in-memory instance: rows by table, failures by table, and every call made. */
 export interface FakeInstance {
     rows: Record<string, Row[]>;
+    /** Rows this user may not read: counted in the total, and left out after the limit was applied. */
+    hidden(table: string, row: Row): boolean;
     /** A status to answer with, or an error to throw, for every read of that table. */
     failures: Record<string, number | Error>;
     calls: Call[];
@@ -59,7 +61,7 @@ function ordered(rows: Row[], query: string): Row[] {
  * sysparm_offset, and returns only the fields asked for, as the Table API does.
  */
 export function fakeTableApi(rows: Record<string, Row[]> = {}): FakeInstance {
-    const fake: FakeInstance = { rows, failures: {}, calls: [], callsTo: table => fake.calls.filter(call => call.table === table) };
+    const fake: FakeInstance = { rows, failures: {}, hidden: () => false, calls: [], callsTo: table => fake.calls.filter(call => call.table === table) };
     jest.spyOn(TableAPIRequest.prototype, 'get').mockImplementation(async <T>(table: string, params: object): Promise<IHttpResponse<T>> => {
         const query = params as { sysparm_query?: string; sysparm_fields?: string; sysparm_offset?: number; sysparm_limit?: number };
         const fields = (query.sysparm_fields ?? '').split(',').filter(Boolean);
@@ -70,9 +72,11 @@ export function fakeTableApi(rows: Record<string, Row[]> = {}): FakeInstance {
         if (failure instanceof Error) throw failure;
         if (failure !== undefined) return { status: failure, bodyObject: {} } as IHttpResponse<T>;
         const matched = ordered((fake.rows[table] ?? []).filter(row => matches(row, query.sysparm_query ?? '')), query.sysparm_query ?? '');
-        const page = matched.slice(offset, offset + limit);
+        // The limit first, then the rows the user may not read, as measured on an instance.
+        const page = matched.slice(offset, offset + limit).filter(row => !fake.hidden(table, row));
         const selected = page.map(row => Object.fromEntries(Object.entries(row).filter(([field]) => fields.length === 0 || fields.includes(field))));
-        return { status: 200, bodyObject: { result: selected } } as IHttpResponse<T>;
+        const headers = (params as { sysparm_no_count?: string }).sysparm_no_count ? {} : { 'x-total-count': String(matched.length) };
+        return { status: 200, headers, bodyObject: { result: selected } } as unknown as IHttpResponse<T>;
     });
     return fake;
 }

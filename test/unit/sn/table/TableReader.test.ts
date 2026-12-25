@@ -84,6 +84,13 @@ describe('TableReader', () => {
             expect(get.mock.calls[1][1]).not.toHaveProperty('sysparm_no_count');
         });
 
+        it('counts the rows this user may not read, and is cut short by the total, not by a look at one row', async () => {
+            fake.hidden = (_table, row) => row.name === 'row_1000' || row.name === 'row_3';
+            expect(await reader.readAll('t', '', ['name'])).toMatchObject({ truncated: false, hidden: 2 });
+            // The row at `max` is a hidden one: reading it alone found nothing and called the list complete.
+            expect(await new TableReader({} as ServiceNowInstance).readAll('t', '', ['name'], { max: 1000 })).toMatchObject({ truncated: true, hidden: 1 });
+        });
+
         it('is not truncated when exactly max rows exist', async () => {
             fake.rows.t = rows(1000);
             expect(await new TableReader({} as ServiceNowInstance).readAll('t', '', ['name'], { max: 1000 })).toMatchObject({ truncated: false });

@@ -1,5 +1,5 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
-import { Row, SYS_ID, TABLE_NAME, TableReader, text } from './internal/TableReader';
+import { Row, SYS_ID, TABLE_NAME, AllRows, hiddenRows, TableReader, text } from './internal/TableReader';
 import { TableHierarchy } from './TableHierarchy';
 import type { TableFormElement, TableFormOptions, TableFormResult, TableFormSection, TableFormView } from './TableFormModels';
 import type { TableWarning } from './TableModels';
@@ -177,6 +177,7 @@ export class TableForm {
     private async _sections(table: string): Promise<{ rows: Row[]; warnings: TableWarning[] }> {
         const result = await this._reader.readAll('sys_ui_section', `name=${table}`, SECTION_FIELDS, { max: MAX_LAYOUT_ROWS });
         const warnings: TableWarning[] = [];
+        warnings.push(...hiddenRows(result, 'sys_ui_section', `sections of ${table}`));
         if (result.truncated) warnings.push(truncated('sys_ui_section', `More than ${MAX_LAYOUT_ROWS} sections for ${table} across its views; sections and views may be missing.`));
         // A section personalised for one user is not part of the table's form.
         const rows = result.rows.filter(row => same(row.name, table) && !text(row.sys_user));
@@ -221,6 +222,7 @@ export class TableForm {
         let placed: Row[];
         try {
             const forms = await this._reader.readAll('sys_ui_form', `name=${table}`, FORM_FIELDS, { max: MAX_LAYOUT_ROWS });
+            warnings.push(...hiddenRows(forms, 'sys_ui_form', `forms of ${table}`));
             if (forms.truncated) warnings.push(truncated('sys_ui_form', `More than ${MAX_LAYOUT_ROWS} forms for ${table}; the section order may not be the form's.`));
             // Checked on the values returned: the form of this table and view, and not one personalised for a user.
             const formIds = forms.rows.filter(row => same(row.name, table) && keys.includes(viewKey(row.view)) && !text(row.sys_user))
@@ -228,7 +230,8 @@ export class TableForm {
             reading = 'sys_ui_form_section';
             const listed = formIds.length
                 ? await this._reader.readAll('sys_ui_form_section', `sys_ui_formIN${formIds.join(',')}`, FORM_SECTION_FIELDS, { max: MAX_LAYOUT_ROWS })
-                : { rows: [], truncated: false };
+                : { rows: [], truncated: false, hidden: 0 };
+            warnings.push(...hiddenRows(listed, 'sys_ui_form_section', `form sections of ${table}`));
             if (listed.truncated) warnings.push(truncated('sys_ui_form_section', `More than ${MAX_LAYOUT_ROWS} form sections for ${table}; the section order may not be the form's.`));
             placed = listed.rows.filter(row => formIds.includes(text(row.sys_ui_form)) && ids.has(text(row.sys_ui_section)));
         } catch (error) {
@@ -270,15 +273,16 @@ export class TableForm {
         const bySection = new Map<string, TableFormElement[]>();
         if (!sections.length) return { bySection, warnings: [] };
         const ids = sections.map(row => text(row.sys_id));
-        let result: { rows: Row[]; truncated: boolean };
+        let result: AllRows;
         try {
             result = await this._reader.readAll('sys_ui_element', `sys_ui_sectionIN${ids.join(',')}^ORDERBYposition`, ELEMENT_FIELDS, { max: MAX_ELEMENTS });
         } catch (error) {
             return { bySection, warnings: [this._degraded(error, 'sys_ui_element', 'Sections are listed without what is on them.')] };
         }
-        const warnings: TableWarning[] = result.truncated
-            ? [truncated('sys_ui_element', `More than ${MAX_ELEMENTS} elements on these sections; some are left out, and a field after a missing split marker may be in another column than reported.`)]
-            : [];
+        const warnings: TableWarning[] = [
+            ...(result.truncated ? [truncated('sys_ui_element', `More than ${MAX_ELEMENTS} elements on these sections; some are left out, and a field after a missing split marker may be in another column than reported.`)] : []),
+            ...hiddenRows(result, 'sys_ui_element', 'elements on these sections')
+        ];
         // The order asked for is not relied on: the rows are put in position order here.
         const rows = result.rows.filter(row => ids.includes(text(row.sys_ui_section)))
             .sort((a, b) => position(a) - position(b) || text(a.sys_id).localeCompare(text(b.sys_id)));

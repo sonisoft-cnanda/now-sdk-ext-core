@@ -1,5 +1,5 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
-import { flag, Row, SYS_ID, TableReader, text } from './internal/TableReader';
+import { flag, Row, SYS_ID, hiddenRows, TableReader, text } from './internal/TableReader';
 import { TableHierarchy } from './TableHierarchy';
 import { TableReadError } from './TableReadError';
 import type { TableAccessOptions, TableAccessResult, TableAcl, TableAclRolesRead, TableWildcardAccess } from './TableAccessModels';
@@ -66,6 +66,8 @@ export class TableAccessControls {
         if (found.truncated) {
             warnings.push({ code: 'truncated', sourceTable: ACL, message: `More than ${MAX_ACLS} access controls; the list is incomplete.` });
         }
+
+        warnings.push(...hiddenRows(found, ACL, `access controls of ${chain.join(', ')}`));
 
         const applicable: TableAcl[] = [];
         const seen = new Set<string>();
@@ -158,6 +160,7 @@ export class TableAccessControls {
         try {
             const found = await this._reader.readAll(ACL, terms.join('^'), ACL_FIELDS, { max: MAX_ACLS });
             if (found.truncated) warnings.push({ code: 'truncated', sourceTable: ACL, message: `More than ${MAX_ACLS} access controls named for every table; that list is incomplete.` });
+            warnings.push(...hiddenRows(found, ACL, 'access controls named for every table'));
             rows = found.rows;
         } catch (error) {
             const warning = this._reader.warning(error, ACL);
@@ -242,6 +245,10 @@ export class TableAccessControls {
                 if (batch.truncated) {
                     read = 'partial';
                     warnings.push({ code: 'truncated', sourceTable: ACL_ROLE, message: `Too many rows in ${ACL_ROLE} for these access controls; their roles are incomplete.` });
+                }
+                if (batch.hidden) {
+                    read = 'partial';
+                    warnings.push(...hiddenRows(batch, ACL_ROLE, 'role assignments of these access controls'));
                 }
                 for (const row of batch.rows) {
                     const roles = byAcl.get(text(row.sys_security_acl));

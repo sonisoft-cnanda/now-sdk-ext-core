@@ -2,7 +2,7 @@ import { ServiceNowRequest } from '../../comm/http/ServiceNowRequest';
 import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
-import { flag, SYS_ID, TableReader, text } from '../table/internal/TableReader';
+import { flag, SYS_ID, hiddenRows, TableReader, text } from '../table/internal/TableReader';
 import type { TableWarning } from '../table/TableModels';
 import type { InstanceOverviewOptions, InstanceOverviewResult } from './InstanceOverviewModels';
 
@@ -51,6 +51,7 @@ export class InstanceOverview {
                 result.user = { sysId, userName: text(users[0].user_name), name: text(users[0].name) };
                 await part('the user\'s roles', async () => {
                     const roles = await reader.readAll('sys_user_has_role', `user=${sysId}`, ['user', 'role.name', 'state'], { max: 5000 });
+                    warnings.push(...hiddenRows(roles, 'sys_user_has_role', 'role grants of the user'));
                     if (roles.truncated) warnings.push({ code: 'truncated', sourceTable: 'sys_user_has_role', message: 'More than 5000 role grants; the role list is incomplete.' });
                     // Checked on the rows returned. A grant whose state is not active (pending, locked) is not a role held.
                     const names = roles.rows.filter(row => text(row.user) === sysId && (!text(row.state) || text(row.state) === 'active')).map(row => text(row['role.name'])).filter(Boolean);

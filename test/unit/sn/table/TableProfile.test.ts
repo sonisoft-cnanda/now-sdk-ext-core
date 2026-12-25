@@ -109,6 +109,25 @@ describe('TableProfile', () => {
         expect(Number.isNaN(Date.parse(profile.asOf))).toBe(false);
     });
 
+    it('never reports access controls it could not read as none', async () => {
+        fake.hidden = table => table === 'sys_security_acl';
+        const result = await describeTable();
+        const acls = result.facets.find(facet => facet.id === 'acls')!;
+        expect(acls.status).toBe('partial');
+        expect(acls.reason).toContain('cannot be read by this user (sys_security_acl)');
+        expect(result.status).toBe('partial');
+    });
+
+    it('stays complete for a view that exists and has no sections on the table', async () => {
+        fake.rows.sys_ui_view.push({ sys_id: id(777), name: 'mobile', title: 'Mobile' });
+        expect((await describeTable({ view: 'mobile' })).status).toBe('complete');
+    });
+
+    it('says that the view asked for does not exist', async () => {
+        const result = await describeTable({ view: 'nosuch' });
+        expect(result.warnings.map(warning => warning.message).join(' ')).toContain('There is no view named "nosuch" on this instance');
+    });
+
     it('says where each kind takes effect: on the server, or only in a form', async () => {
         const runs = Object.fromEntries((await describeTable()).facets.map(entry => [entry.id, entry.runs]));
         expect(runs).toMatchObject({
