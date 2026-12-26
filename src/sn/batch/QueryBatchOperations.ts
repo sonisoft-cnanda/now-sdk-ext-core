@@ -103,6 +103,7 @@ export class QueryBatchOperations {
                     errors.push({ sysId, error: `Update failed with status: ${response?.status ?? 'unknown'}` });
                 }
             } catch (err: unknown) {
+                if (isPolicyRefusal(err)) throw err;
                 const errorMsg = err instanceof Error ? err.message : String(err);
                 errors.push({ sysId, error: errorMsg });
             }
@@ -195,6 +196,7 @@ export class QueryBatchOperations {
                     errors.push({ sysId, error: `Delete failed with status: ${response?.status ?? 'unknown'}` });
                 }
             } catch (err: unknown) {
+                if (isPolicyRefusal(err)) throw err;
                 const errorMsg = err instanceof Error ? err.message : String(err);
                 errors.push({ sysId, error: errorMsg });
             }

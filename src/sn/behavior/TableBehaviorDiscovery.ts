@@ -5,6 +5,7 @@ import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { FlowManager } from '../flow/FlowManager';
+import { totalOf } from '../internal/ListTotal';
 import { TableHierarchy } from '../table/TableHierarchy';
 import { gatedRead } from '../table/internal/RequestGate';
 import { TableReader } from '../table/internal/TableReader';
@@ -252,7 +253,12 @@ class Reader {
                     }
                     query = query.split('^NQ').map(part => part + filters).join('^NQ');
                     const take = limit - section.items.length;
-                    const rows = await this._read(source.table, query + '^ORDERBYsys_id', this._columns(source, fields), take + 1, offset);
+                    const { rows, total } = await this._fetch(source.table, query + '^ORDERBYsys_id', this._columns(source, fields), take + 1, offset, true);
+                    // ACLs remove rows after the window is selected. A short (even empty) window can have a successor.
+                    const end = offset + take + 1;
+                    if (total !== undefined && Math.min(total, end) - offset > rows.length) {
+                        section.warnings.push({ code: 'permission_denied', sourceTable: source.table, message: `Some ${source.table} records were counted but not returned; this user may not be able to read them.` });
+                    }
                     const selected = rows.slice(0, take);
                     const items = selected.map(row => this._item(category, source, row, fields, table));
                     await this._attachRelated(category, items);
@@ -272,7 +278,11 @@ class Reader {
                         }
                     }
                     if (section.nextCursor) break;
-                    if (rows.length > take) { section.nextCursor = this._encode({ source: sourceIndex, offset: offset + selected.length, signature }); break; }
+                    if (rows.length > take || (total !== undefined && end < total)) {
+                        // A visible lookahead row belongs to the next page. Otherwise the entire window was consumed.
+                        section.nextCursor = this._encode({ source: sourceIndex, offset: rows.length > take ? offset + take : end, signature });
+                        break;
+                    }
                     if (section.items.length >= limit && sourceIndex + 1 < sources.length) { section.nextCursor = this._encode({ source: sourceIndex + 1, offset: 0, signature }); break; }
                 } catch (error) { section.warnings.push(this._warning(error, source.table)); }
             }
@@ -412,24 +422,24 @@ class Reader {
         const cacheKey = JSON.stringify([table, query, fields, limit, offset]);
         let pending = this._reads.get(cacheKey);
         if (pending === undefined) {
-            pending = this._fetch(table, query, fields, limit, offset);
+            pending = this._fetch(table, query, fields, limit, offset).then(page => page.rows);
             this._reads.set(cacheKey, pending);
         }
         return pending;
     }
 
-    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number): Promise<Row[]> {
+    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number, count = false): Promise<{ rows: Row[]; total?: number }> {
         // Through the gate every table reader of this instance shares: a few at a time, and a read the instance
         // put off (202) is asked again.
         const response = await gatedRead(this._instance, () => this._api.get<{ result: unknown }>(table, {
             sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: limit, sysparm_offset: offset,
-            sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', sysparm_no_count: 'true'
+            sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', ...(count ? {} : { sysparm_no_count: 'true' })
         }));
         if (response?.status === 401) throw new Error('Authentication failed (401) while reading table behavior.');
         if (response?.status !== 200) throw new ReadFailure({ code: response?.status === 403 ? 'permission_denied' : response?.status === 404 ? 'not_found' : 'request_failed', message: `Reading ${table} failed (HTTP ${response?.status ?? 'unknown'}).`, sourceTable: table });
         const rows = response.bodyObject?.result;
         if (!Array.isArray(rows) || rows.some(row => !record(row))) throw new ReadFailure({ code: 'malformed_response', message: `Invalid table response from ${table}.`, sourceTable: table });
-        return rows as Row[];
+        return { rows: rows as Row[], total: totalOf(response.headers) };
     }
 
     private _warning(error: unknown, sourceTable?: string): BehaviorWarning {
