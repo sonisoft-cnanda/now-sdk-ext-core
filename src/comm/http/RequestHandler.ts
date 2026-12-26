@@ -164,7 +164,10 @@ export class RequestHandler implements IRequestHandler{
         const path = typeof request.path === "string" ? request.path.split("?")[0] : "(unknown)";
 
         if (!decision.allowed) {
-            this._logger.warn("Refused by policy", {
+            // At info: recorded in a log file, not written to stderr. A refusal is a decision the caller asked
+            // for and is told about by the error thrown below; a second line ahead of that error is noise, and
+            // under --json it was the only thing on stderr.
+            this._logger.info("Refused by policy", {
                 path,
                 method: request.method ?? "get",
                 verbs: decision.verbs,

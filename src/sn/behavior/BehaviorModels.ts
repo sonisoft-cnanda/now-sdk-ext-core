@@ -29,6 +29,14 @@ export interface BehaviorDetailOptions {
 export interface TableBehaviorOptions extends BehaviorDetailOptions {
     categories?: BehaviorCategory[];
     includeInherited?: boolean;
+    /**
+     * Items defined on the `global` table, which belongs to no table and applies to all of them: business rules
+     * (nearly all of which only define functions for other scripts to call) and UI actions (Update, Delete, ...).
+     * `true` returns both and `false` neither. Left out, UI actions on global are returned and business rules on
+     * global are not, as before this option existed. An out-of-box instance has about 70 global business rules,
+     * as many as incident and task have between them.
+     */
+    includeGlobal?: boolean;
     includeInactive?: boolean;
     name?: string;
     sysIds?: string[];

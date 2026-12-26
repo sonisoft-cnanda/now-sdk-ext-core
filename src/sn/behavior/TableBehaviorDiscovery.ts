@@ -5,6 +5,10 @@ import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { FlowManager } from '../flow/FlowManager';
+import { TableHierarchy } from '../table/TableHierarchy';
+import { gatedRead } from '../table/internal/RequestGate';
+import type { TableReader } from '../table/internal/TableReader';
+import { isTableReadError } from '../table/TableReadError';
 import {
     BEHAVIOR_CATEGORIES, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
     BehaviorDependency, BehaviorDetail, BehaviorDetailOptions, BehaviorDetailsResult,
@@ -23,12 +27,21 @@ const SOURCES: Record<BehaviorCategory, Source[]> = {
     client_scripts: [{ table: 'sys_script_client', target: 'table', inherit: 'applies_extended', fields: split('table,type,field,ui_type,view,global,applies_extended,isolate_script,condition'), scripts: ['script'] }],
     ui_policies: [{ table: 'sys_ui_policy', target: 'table', inherit: 'inherit', fields: split('table,conditions,on_load,reverse_if_false,inherit,global,view,run_scripts,ui_type'), scripts: ['script_true', 'script_false'] }],
     data_policies: [{ table: 'sys_data_policy2', target: 'model_table', inherit: 'inherit', fields: split('model_table,conditions,reverse_if_false,inherit,apply_import_set,apply_soap,enforce_ui') }],
-    workflows: [{ table: 'wf_workflow_version', target: 'table', exact: true, fields: split('table,workflow,published,condition,condition_type,run_multiple,expected_time,start,checked_out,valid_from,valid_to,after_business_rules') }],
+    // Not exact: a workflow on a parent table also runs for records of the tables that extend it.
+    workflows: [{ table: 'wf_workflow_version', target: 'table', fields: split('table,workflow,published,condition,condition_type,run_multiple,expected_time,start,checked_out,valid_from,valid_to,after_business_rules') }],
     flows: [{ table: 'sys_flow_record_trigger', target: 'table', inherit: 'run_on_extended', fields: split('table,condition,conditions,on_insert,on_update,on_delete,published_version,trigger_definition,trigger_type,type,run_on_extended,trigger_strategy,run_flow_in,run_when_setting,run_when_user_setting,run_when_user_list') }, { table: 'sys_hub_trigger_instance_v2', target: '', fields: split('flow,trigger_type,trigger_inputs,published_version,comment') }],
     state_models: [
         { table: 'sys_state_model', target: 'table', exact: true, fields: split('table,condition,conditions,state_field,global_exit_condition') },
         { table: 'sttrm_model', target: 'table_name', exact: true, fields: split('table_name,state_field,condition,conditions,read_roles,write_roles,advanced_security') }
     ]
+};
+/** Tables read along with a kind's own, without any detail being asked for. */
+const RELATED: Partial<Record<BehaviorCategory, string[]>> = {
+    ui_actions: ['sys_ui_action_role', 'sys_ui_action_view'],
+    ui_policies: ['sys_ui_policy_action'],
+    data_policies: ['sys_data_policy_rule'],
+    flows: ['sys_hub_flow'],
+    state_models: ['sys_state_transition', 'sttrm_state', 'sttrm_state_transition', 'sttrm_transition_condition', 'sttrm_transition_condition_field']
 };
 const EXTRA: Record<string, Source> = {
     subflow: { table: 'sys_hub_flow', target: '', fields: split('type,internal_name,status'), scripts: [] },
@@ -40,6 +53,13 @@ const FLOW_SOURCE: Source = { table: 'sys_hub_flow', target: '', fields: split('
 const DETAIL_NAMES: BehaviorDetail[] = ['scripts', 'definitions', 'dependencies'];
 const TABLE_NAME = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const SYS_ID = /^[a-f0-9]{32}$/i;
+/**
+ * The sys_id of a record that is listed. Nearly always 32 hexadecimal characters, but not always: an out-of-box
+ * instance has UI actions whose sys_id is a name (`sysverb_query`, `sysverb_post_update`). Insisting on hex made
+ * the whole category fail as soon as a page reached one of them. Letters, digits and underscores, up to the
+ * column's 32 characters, are safe inside an encoded query.
+ */
+const RECORD_ID = /^[A-Za-z0-9_]{1,32}$/;
 const string = (value: unknown): string => {
     if (typeof value === 'string') return value;
     if (value && typeof value === 'object' && 'value' in value) return string(value.value);
@@ -56,16 +76,34 @@ class ReadFailure extends Error {
 
 /** Read-only discovery of table configuration and batched artifact details. */
 export class TableBehaviorDiscovery {
-    public constructor(private readonly _instance: ServiceNowInstance) {}
+    /**
+     * @param _reader A reader to share with other table readers, so that a table's hierarchy is read once
+     *                however many of them walk it. Left out, each call reads on its own.
+     */
+    public constructor(private readonly _instance: ServiceNowInstance, private readonly _reader?: TableReader) {}
+
+    /**
+     * The metadata tables discovery reads for these categories when no detail is asked for: each kind's source
+     * table and the related tables read with it. For a caller that shares a reader and wants their column
+     * inventories read ahead in one batch. A table missing from this list is still read correctly, one lookup
+     * at a time.
+     */
+    public static sourceTables(categories: BehaviorCategory[] = [...BEHAVIOR_CATEGORIES], options: { includeInactive?: boolean } = {}): string[] {
+        const tables = categories.flatMap(category => [
+            ...SOURCES[category].map(source => source.table).filter(table => table !== 'sys_hub_trigger_instance_v2' || options.includeInactive === true),
+            ...(RELATED[category] ?? [])
+        ]);
+        return [...new Set(tables)];
+    }
 
     /** Discover active, applicable configuration; request optional detail without an extra call. */
     public async discoverTableBehavior(table: string, options: TableBehaviorOptions = {}): Promise<TableBehaviorResult> {
-        return new Reader(this._instance, options).discover(table, options);
+        return new Reader(this._instance, options, this._reader).discover(table, options);
     }
 
     /** Retrieve up to 50 known artifacts without scanning a table's behavior inventory. */
     public async getBehaviorDetails(references: BehaviorReference[], options: BehaviorDetailOptions = {}): Promise<BehaviorDetailsResult> {
-        return new Reader(this._instance, options).details(references);
+        return new Reader(this._instance, options, this._reader).details(references);
     }
 }
 
@@ -74,6 +112,8 @@ class Reader {
     private _flowManager?: FlowManager;
     private readonly _instance: ServiceNowInstance;
     private readonly _schemas = new Map<string, Promise<Set<string>>>();
+    private readonly _tables: TableHierarchy;
+    private readonly _shared?: TableReader;
     private readonly _reads = new Map<string, Promise<Row[]>>();
     private readonly _details: BehaviorDetail[];
     private readonly _maxBytes: number;
@@ -82,8 +122,10 @@ class Reader {
     private readonly _dependencyAttempts = new Set<string>();
     private readonly _expanded = new Map<string, BehaviorItem>();
 
-    constructor(instance: ServiceNowInstance, options: BehaviorDetailOptions) {
+    constructor(instance: ServiceNowInstance, options: BehaviorDetailOptions, reader?: TableReader) {
         this._api = new TableAPIRequest(instance);
+        this._shared = reader;
+        this._tables = new TableHierarchy(instance, reader);
         this._instance = instance;
         this._details = [...new Set(options.details ?? [])];
         if (this._details.some(value => !DETAIL_NAMES.includes(value))) throw new Error('Unknown behavior detail. Use scripts, definitions, dependencies.');
@@ -107,13 +149,13 @@ class Reader {
         const limit = options.limit ?? 50;
         if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer from 1 to 200.');
         if (options.name && (options.name.length > 128 || /[\^\r\n]/.test(options.name))) throw new Error('name must be at most 128 characters and cannot contain encoded-query operators.');
-        if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !SYS_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
+        if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !RECORD_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
         const hierarchy = await this._hierarchy(table);
         const metadataTables = categories.flatMap(category => SOURCES[category]).filter(source => source.table !== 'sys_hub_trigger_instance_v2' || options.includeInactive).map(source => source.table);
         for (let index = 0; index < metadataTables.length; index += 4) await Promise.allSettled(metadataTables.slice(index, index + 4).map(source => this._fields(source)));
         const result: TableBehaviorResult = { table, ancestors: hierarchy.slice(1), requestedDetails: this._details, categories: [], dependencies: [], warnings: [], visibility: 'accessible_configuration' };
         for (const category of categories) {
-            const signature = createHash('sha256').update(JSON.stringify({ table, category, inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
+            const signature = createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
             const cursor = this._cursor(options.cursors?.[category], signature);
             const section: BehaviorCategoryResult = { category, status: 'complete', items: [], warnings: [] };
             result.categories.push(section);
@@ -146,7 +188,9 @@ class Reader {
                     let query = `${source.target}=${table}`;
                     if (options.includeInherited !== false && !source.exact) {
                         const parents = hierarchy.slice(1);
-                        if (category === 'ui_actions') parents.push('global');
+                        // `global` belongs to no table and applies to all of them. UI actions on it are returned unless
+                        // refused; business rules on it only when asked for (see TableBehaviorOptions.includeGlobal).
+                        if ((category === 'ui_actions' && options.includeGlobal !== false) || (category === 'business_rules' && options.includeGlobal === true)) parents.push('global');
                         if (parents.length) {
                             if (source.inherit) {
                                 this._require(source.table, fields, [source.inherit]);
@@ -252,7 +296,7 @@ class Reader {
     }
 
     private _source(ref: BehaviorReference): Source {
-        if (!ref || !SYS_ID.test(ref.sysId)) throw new Error('Each reference requires a 32-character hexadecimal sysId.');
+        if (!ref || !RECORD_ID.test(ref.sysId)) throw new Error('Each reference requires a sysId of letters, digits and underscores, 32 characters at most.');
         const candidates = SOURCES[ref.kind as BehaviorCategory] ?? (Object.prototype.hasOwnProperty.call(EXTRA, ref.kind) ? [EXTRA[ref.kind]] : []);
         const source = [...candidates, ...(ref.kind === 'flows' ? [FLOW_SOURCE] : [])].find(value => value.table === ref.sourceTable);
         if (!source) throw new Error(`Unsupported behavior reference kind/sourceTable: ${String(ref.kind)}/${String(ref.sourceTable)}`);
@@ -265,7 +309,7 @@ class Reader {
 
     private _item(kind: BehaviorKind, source: Source, row: Row, fields: Set<string>, requestedTable?: string): BehaviorItem {
         const id = string(row.sys_id);
-        if (!SYS_ID.test(id)) throw new ReadFailure({ code: 'malformed_response', message: 'Metadata record lacks a valid sys_id.', sourceTable: source.table });
+        if (!RECORD_ID.test(id)) throw new ReadFailure({ code: 'malformed_response', message: 'Metadata record lacks a valid sys_id.', sourceTable: source.table });
         const scriptFields = (source.scripts ?? []).filter(field => fields.has(field));
         const configuration: BehaviorConfiguration = {};
         const scripts: Record<string, string> = {};
@@ -296,23 +340,14 @@ class Reader {
         return item;
     }
 
+    /** The table and its ancestors, the table first: the one hierarchy walk in core (sn/table/TableHierarchy). */
     private async _hierarchy(table: string): Promise<string[]> {
-        const names: string[] = [];
-        const visited = new Set<string>();
-        let query = `name=${table}`;
-        for (let depth = 0; depth < 32; depth++) {
-            const rows = await this._read('sys_db_object', query, ['sys_id', 'name', 'super_class'], 1);
-            if (!rows.length) throw new ReadFailure({ code: 'not_found', message: `Table hierarchy not found or inaccessible for ${table}.` });
-            const row = rows[0];
-            const name = string(row.name);
-            if (!TABLE_NAME.test(name) || visited.has(name)) throw new ReadFailure({ code: 'malformed_response', message: `Invalid or cyclic table hierarchy for ${table}.` });
-            visited.add(name); names.push(name);
-            const parent = string(row.super_class);
-            if (!parent) return names;
-            if (!SYS_ID.test(parent)) throw new ReadFailure({ code: 'malformed_response', message: `Invalid parent reference for ${name}.` });
-            query = `sys_id=${parent}`;
+        try {
+            return await this._tables.names(table);
+        } catch (error) {
+            if (isTableReadError(error)) throw new ReadFailure(error.warning);
+            throw error;
         }
-        throw new ReadFailure({ code: 'malformed_response', message: 'Table hierarchy exceeds 32 levels.' });
     }
 
     private _fields(table: string): Promise<Set<string>> {
@@ -325,6 +360,10 @@ class Reader {
     }
 
     private async _loadFields(table: string): Promise<Set<string>> {
+        // Read ahead in one batch by a caller that shares its reader (see TableReader.prime). The guard is the
+        // same either way: no query is sent with a term on a column the table does not have.
+        const primed = this._shared?.inventory(table);
+        if (primed) return primed;
         const hierarchy = await this._hierarchy(table);
         const rows = await this._read('sys_dictionary', `nameIN${hierarchy.join(',')}^elementISNOTEMPTY`, ['element'], 2001);
         if (rows.length > 2000) throw this._unsupported(table, 'Metadata field inventory exceeds supported bound.');
@@ -353,10 +392,12 @@ class Reader {
     }
 
     private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number): Promise<Row[]> {
-        const response = await this._api.get<{ result: unknown }>(table, {
+        // Through the gate every table reader of this instance shares: a few at a time, and a read the instance
+        // put off (202) is asked again.
+        const response = await gatedRead(this._instance, () => this._api.get<{ result: unknown }>(table, {
             sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: limit, sysparm_offset: offset,
             sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', sysparm_no_count: 'true'
-        });
+        }));
         if (response?.status === 401) throw new Error('Authentication failed (401) while reading table behavior.');
         if (response?.status !== 200) throw new ReadFailure({ code: response?.status === 403 ? 'permission_denied' : response?.status === 404 ? 'not_found' : 'request_failed', message: `Reading ${table} failed (HTTP ${response?.status ?? 'unknown'}).`, sourceTable: table });
         const rows = response.bodyObject?.result;
@@ -400,7 +441,7 @@ class Reader {
 
     private async _children(table: string, foreignKey: string, ids: string[], wanted: string[], scriptFields: string[] = []): Promise<BehaviorRelatedRecord[]> {
         if (!ids.length) return [];
-        if (ids.some(id => !SYS_ID.test(id))) throw new ReadFailure({ code: 'malformed_response', message: `Invalid related-record reference for ${table}; no query issued.`, sourceTable: table });
+        if (ids.some(id => !RECORD_ID.test(id))) throw new ReadFailure({ code: 'malformed_response', message: `Invalid related-record reference for ${table}; no query issued.`, sourceTable: table });
         const fields = await this._fields(table);
         this._require(table, fields, [foreignKey]);
         const scripts = this._details.includes('scripts') || this._details.includes('dependencies') ? scriptFields : [];
@@ -466,8 +507,13 @@ class Reader {
                 }
             }
             if (category === 'ui_actions') {
-                attach(await this._children('sys_ui_action_role', 'sys_ui_action', ids, ['sys_user_role']), 'sys_ui_action');
-                attach(await this._children('sys_ui_action_view', 'sys_ui_action', ids, ['sys_ui_view', 'visibility']), 'sys_ui_action');
+                // Read together, attached in the same order as before.
+                const [roles, views] = await Promise.all([
+                    this._children('sys_ui_action_role', 'sys_ui_action', ids, ['sys_user_role']),
+                    this._children('sys_ui_action_view', 'sys_ui_action', ids, ['sys_ui_view', 'visibility'])
+                ]);
+                attach(roles, 'sys_ui_action');
+                attach(views, 'sys_ui_action');
                 for (const item of items) {
                     const overrides = items.filter(other => string(other.configuration.sys_overrides) === item.reference.sysId);
                     if (overrides.length) item.configuration.overriddenBy = overrides.map(other => other.reference);

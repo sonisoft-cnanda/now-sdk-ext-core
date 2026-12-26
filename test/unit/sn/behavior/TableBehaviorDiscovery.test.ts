@@ -209,6 +209,136 @@ describe('TableBehaviorDiscovery', () => {
         expect(calls.find(call => call.table === 'sttrm_state')?.query).not.toContain(id(9));
     });
 
+    describe('with a shared reader whose column lists were read ahead', () => {
+        const shared = async (categories: Parameters<typeof TableBehaviorDiscovery.sourceTables>[0]): Promise<TableBehaviorDiscovery> => {
+            const { TableReader } = await import('../../../../src/sn/table/internal/TableReader');
+            const instance = {} as ServiceNowInstance;
+            const reader = new TableReader(instance);
+            await reader.prime(TableBehaviorDiscovery.sourceTables(categories));
+            return new TableBehaviorDiscovery(instance, reader);
+        };
+
+        it('names the source table of each kind and the tables read with it', () => {
+            expect(TableBehaviorDiscovery.sourceTables(['business_rules'])).toEqual(['sys_script']);
+            expect(TableBehaviorDiscovery.sourceTables(['ui_actions'])).toEqual(['sys_ui_action', 'sys_ui_action_role', 'sys_ui_action_view']);
+            expect(TableBehaviorDiscovery.sourceTables(['flows'])).toEqual(['sys_flow_record_trigger', 'sys_hub_flow']);
+            expect(TableBehaviorDiscovery.sourceTables(['flows'], { includeInactive: true })).toContain('sys_hub_trigger_instance_v2');
+            expect(new Set(TableBehaviorDiscovery.sourceTables()).size).toBe(TableBehaviorDiscovery.sourceTables().length);
+        });
+
+        it('returns the same answer as without, and looks no column list up again', async () => {
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            rows.sys_ui_action = [{ sys_id: id(2), table: 'incident', name: 'Resolve', active: 'true' }];
+            rows.sys_ui_action_role = [{ sys_id: id(3), sys_ui_action: id(2), sys_user_role: id(4) }];
+            const categories = ['business_rules', 'ui_actions'] as const;
+            const plain = await discovery.discoverTableBehavior('incident', { categories: [...categories] });
+            const primed = await shared([...categories]);
+            calls = [];
+            const result = await primed.discoverTableBehavior('incident', { categories: [...categories] });
+            expect(result.categories).toEqual(plain.categories);
+            expect(calls.filter(call => call.table === 'sys_dictionary')).toHaveLength(0);
+        });
+
+        it('still refuses to query a table that lacks the column it filters on', async () => {
+            rows.sys_dictionary = rows.sys_dictionary.filter(row => !(row.name === 'sys_script' && row.element === 'collection'));
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true' }];
+            const result = await (await shared(['business_rules'])).discoverTableBehavior('incident', { categories: ['business_rules'] });
+            expect(result.categories[0].items).toHaveLength(0);
+            expect(JSON.stringify(result.categories[0].warnings)).toContain('collection');
+            expect(calls.filter(call => call.table === 'sys_script')).toHaveLength(0);
+        });
+
+        it('falls back to its own lookup for a table that was not read ahead', async () => {
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            const result = await (await shared(['ui_actions'])).discoverTableBehavior('incident', { categories: ['business_rules'] });
+            expect(result.categories[0].items.map(item => item.name)).toEqual(['Own']);
+        });
+    });
+
+    it('asks again when the instance puts a read off with 202, instead of reporting the kind as unavailable', async () => {
+        // Seen on a real instance when many reads were sent at once: sys_dictionary and wf_workflow_version answered 202.
+        const { REQUEST_GATE } = await import('../../../../src/sn/table/internal/RequestGate');
+        const delays = REQUEST_GATE.retryDelays;
+        REQUEST_GATE.retryDelays = [0, 0, 0];
+        try {
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            const undisturbed = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
+            const get = jest.mocked(TableAPIRequest.prototype.get);
+            const answer = get.getMockImplementation()!;
+            let putOff = 2;
+            get.mockImplementation((table: string, params: object) => (table === 'sys_script' && putOff-- > 0
+                ? Promise.resolve({ status: 202, bodyObject: {} } as never) : answer(table, params)));
+            const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
+            expect(putOff).toBeLessThan(0);
+            expect(result.categories[0].items.map(item => item.name)).toEqual(['Own']);
+            // The same answer as when nothing was put off.
+            expect(result.categories).toEqual(undisturbed.categories);
+        } finally {
+            REQUEST_GATE.retryDelays = delays;
+        }
+    });
+
+    it('lists a record whose sys_id is a name, as some out-of-box UI actions have', async () => {
+        // Seen on a real instance: sysverb_query and sysverb_post_update on the global table. A hex-only check
+        // failed the whole category as soon as a page reached one.
+        rows.sys_ui_action = [
+            { sys_id: id(1), table: 'incident', name: 'Resolve', active: 'true' },
+            { sys_id: 'sysverb_query', table: 'global', name: 'Search', active: 'true' },
+            { sys_id: 'sysverb_post_update', table: 'global', name: 'Update', active: 'true' }
+        ];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['ui_actions'] });
+        expect(result.categories[0].status).not.toBe('unavailable');
+        expect(result.categories[0].items.map(item => item.reference.sysId).sort()).toEqual([id(1), 'sysverb_post_update', 'sysverb_query'].sort());
+        const details = await discovery.getBehaviorDetails([{ kind: 'ui_actions', sourceTable: 'sys_ui_action', sysId: 'sysverb_query' }]);
+        expect(details.items.map(item => item.name)).toEqual(['Search']);
+    });
+
+    it('still refuses a sys_id that could change the query', async () => {
+        rows.sys_ui_action = [{ sys_id: 'x^ORactive=true', table: 'incident', name: 'Bad', active: 'true' }];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['ui_actions'] });
+        expect(result.categories[0].items).toHaveLength(0);
+        expect(result.categories[0].warnings.map(warning => warning.code)).toContain('malformed_response');
+        await expect(discovery.getBehaviorDetails([{ kind: 'ui_actions', sourceTable: 'sys_ui_action', sysId: 'a^b' }])).rejects.toThrow(/sysId/);
+        await expect(discovery.discoverTableBehavior('incident', { sysIds: ['a,b'] })).rejects.toThrow(/sys_ids/);
+    });
+
+    it('returns business rules on global only when asked, marked as inherited', async () => {
+        rows.sys_script = [
+            { sys_id: id(1), collection: 'global', name: 'Runs everywhere', active: 'true', when: 'before' },
+            { sys_id: id(2), collection: 'incident', name: 'Own', active: 'true', when: 'before' }
+        ];
+        const byDefault = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'] });
+        expect(byDefault.categories[0].items.map(item => item.name)).toEqual(['Own']);
+        const withGlobal = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], includeGlobal: true });
+        expect(withGlobal.categories[0].items.map(item => `${item.name}:${item.table}:${item.inherited}`).sort()).toEqual(['Own:incident:false', 'Runs everywhere:global:true']);
+        const own = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], includeGlobal: true, includeInherited: false });
+        expect(own.categories[0].items.map(item => item.name)).toEqual(['Own']);
+    });
+
+    it('returns UI actions on global unless told not to', async () => {
+        rows.sys_ui_action = [
+            { sys_id: id(1), table: 'global', name: 'Update', active: 'true' },
+            { sys_id: id(2), table: 'incident', name: 'Resolve', active: 'true' }
+        ];
+        const names = async (includeGlobal?: boolean): Promise<string[]> =>
+            (await discovery.discoverTableBehavior('incident', { categories: ['ui_actions'], includeGlobal })).categories[0].items.map(item => item.name).sort();
+        expect(await names()).toEqual(['Resolve', 'Update']);
+        expect(await names(true)).toEqual(['Resolve', 'Update']);
+        expect(await names(false)).toEqual(['Resolve']);
+    });
+
+    it('includes legacy workflows on a parent table, which also run for the child', async () => {
+        rows.wf_workflow_version = [
+            { sys_id: id(1), table: 'task', name: 'Task approval', active: 'true', published: 'true' },
+            { sys_id: id(2), table: 'incident', name: 'Incident routing', active: 'true', published: 'true' },
+            { sys_id: id(3), table: 'change_request', name: 'Change', active: 'true', published: 'true' }
+        ];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['workflows'] });
+        expect(result.categories[0].items.map(item => `${item.name}:${item.inherited}`).sort()).toEqual(['Incident routing:false', 'Task approval:true']);
+        const own = await discovery.discoverTableBehavior('incident', { categories: ['workflows'], includeInherited: false });
+        expect(own.categories[0].items.map(item => item.name)).toEqual(['Incident routing']);
+    });
+
     it('retrieves published workflow activities, transitions and variables only on request', async () => {
         rows.wf_workflow_version = [{ sys_id: id(1), table: 'incident', active: 'true', published: 'true' }, { sys_id: id(2), table: 'incident', active: 'true', published: 'false' }];
         rows.wf_activity = [{ sys_id: id(3), workflow_version: id(1) }];
