@@ -277,7 +277,11 @@ export class RequestHandler implements IRequestHandler{
                 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
                 this._logger.error("Error parsing response body.", this.diagnostic(request, {error:e}, resp.status));
             }
-            const level = request.expectedStatuses?.includes(resp.status) ? "debug" : "error";
+            // At info: the error thrown below carries the status and the body, and the caller reports it. At
+            // error these two lines, and a third from logFailure, went to stderr ahead of every failed write,
+            // each with the request and the response in it. Seen on a real instance for a business rule's refusal.
+            // A status the caller said to expect is not even that: debug.
+            const level = request.expectedStatuses?.includes(resp.status) ? "debug" : "info";
             this._logger[level]("Error during request.", this.diagnostic(request, { error: resp, request: request }, resp.status));
             this._logger[level]("Response Details:", this.diagnostic(request, { body: responseBodyString, status: resp.status }, resp.status));
             if (request.sensitive) throw new Error(`Request failed with status ${resp.status}`);
@@ -505,8 +509,13 @@ export class RequestHandler implements IRequestHandler{
      */
     private logFailure(verb: string, request: HTTPRequest, ex: unknown, response: unknown): void {
         if (isPolicyRefusal(ex)) return;
-        const status = Number(/\bstatus:? (\d{3})\b/i.exec(ex instanceof Error ? ex.message : "")?.[1]);
-        this._logger[request.expectedStatuses?.includes(status) ? "debug" : "error"](`Error during ${verb} request.`, this.diagnostic(request, { error: ex, response, request }));
+        // An HTTP status the instance answered with is thrown to the caller with its body, and was logged above:
+        // it stays in the log file, at debug when the caller said to expect it. Anything else (the network, a
+        // parse failure) is unexpected and is an error.
+        const message = ex instanceof Error ? ex.message : "";
+        const expected = request.expectedStatuses?.includes(Number(/\bstatus:? (\d{3})\b/i.exec(message)?.[1]));
+        const answered = /^(?:Error during request\. Status: |Request failed with status )\d{3}/.test(message);
+        this._logger[expected ? "debug" : answered ? "info" : "error"](`Error during ${verb} request.`, this.diagnostic(request, { error: ex, response, request }));
     }
 
     private diagnostic(request: HTTPRequest, legacy: unknown, status?: number): unknown {

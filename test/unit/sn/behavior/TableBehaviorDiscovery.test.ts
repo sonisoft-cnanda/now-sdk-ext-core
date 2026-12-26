@@ -65,8 +65,8 @@ beforeEach(() => {
         if (failure instanceof Error) throw failure;
         const matched = (rows[table] ?? []).filter(row => matches(row, query.sysparm_query));
         const page = matched.slice(query.sysparm_offset ?? 0, (query.sysparm_offset ?? 0) + query.sysparm_limit);
-        const selected = page.map(row => Object.fromEntries(Object.entries(row).filter(([field]) => query.sysparm_fields.split(',').includes(field))));
-        return { status: failure ?? 200, bodyObject: { result: selected } } as IHttpResponse<T>;
+        const selected = page.filter(row => !row.hidden).map(row => Object.fromEntries(Object.entries(row).filter(([field]) => query.sysparm_fields.split(',').includes(field))));
+        return { status: failure ?? 200, headers: 'sysparm_no_count' in params ? {} : { 'x-total-count': String(matched.length) }, bodyObject: { result: selected } } as IHttpResponse<T>;
     });
     discovery = new TableBehaviorDiscovery(new ServiceNowInstance({ alias: 'behavior-unit', host: 'https://behavior-unit.example' }));
 });
@@ -120,6 +120,16 @@ describe('TableBehaviorDiscovery', () => {
         expect(calls.find(call => call.table === 'sys_data_policy2')?.query).toContain('model_table=incident');
     });
 
+    it('continues past a fully hidden window and flags a hidden final row', async () => {
+        rows.sys_script = [1, 2, 3, 4].map(n => ({ sys_id: id(n), collection: 'incident', active: 'true', hidden: n === 3 ? '' : 'yes' }));
+        const first = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], limit: 1 });
+        expect(first.categories[0]).toMatchObject({ items: [], status: 'partial', nextCursor: expect.any(String) });
+        const second = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], limit: 1, cursors: { business_rules: first.categories[0].nextCursor } });
+        expect(second.categories[0].items.map(item => item.reference.sysId)).toEqual([id(3)]);
+        expect(second.categories[0].nextCursor).toBeUndefined();
+        expect(second.categories[0].warnings).toContainEqual(expect.objectContaining({ code: 'permission_denied' }));
+    });
+
     it('paginates without losing records and binds cursors to filters', async () => {
         rows.sys_script = [1, 2, 3].map(n => ({ sys_id: id(n), collection: 'incident', active: 'true' }));
         const first = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], limit: 1 });
@@ -156,6 +166,42 @@ describe('TableBehaviorDiscovery', () => {
         expect(result.items).toHaveLength(1);
         expect(result.items[0].scripts?.script).toBe('body');
         expect(calls.filter(call => call.table === 'sys_db_object').some(call => call.query.includes('incident'))).toBe(false);
+    });
+
+    it('returns only the business rules that run at the points asked for, and filters no other kind', async () => {
+        rows.sys_script = [
+            { sys_id: id(1), collection: 'incident', name: 'Before', active: 'true', when: 'before' },
+            { sys_id: id(2), collection: 'incident', name: 'After', active: 'true', when: 'after' },
+            { sys_id: id(3), collection: 'incident', name: 'Display', active: 'true', when: 'before_display' }
+        ];
+        rows.sys_ui_action = [{ sys_id: id(4), table: 'incident', name: 'Resolve', active: 'true' }];
+        const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules', 'ui_actions'], when: ['before', 'before_display'] });
+        expect(result.categories[0].items.map(item => item.name)).toEqual(['Before', 'Display']);
+        expect(result.categories[1].items).toHaveLength(1);
+        expect(calls.find(call => call.table === 'sys_script')?.query).toContain('^whenINbefore,before_display');
+        expect(calls.find(call => call.table === 'sys_ui_action')?.query).not.toContain('when');
+    });
+
+    it.each([[[]], [['before^ORactive=false']], [['Before']], [['display']], [['before', 'afer']], [Array.from({ length: 11 }, () => 'after')]])('refuses when %j before anything is read', async when => {
+        await expect(discovery.discoverTableBehavior('incident', { categories: ['business_rules'], when })).rejects.toThrow('when must list 1 to 10 values');
+        expect(calls).toHaveLength(0);
+    });
+
+    it('names the stored values of when, and accepts each of them', async () => {
+        await expect(discovery.discoverTableBehavior('incident', { when: ['display'] })).rejects.toThrow('before, after, async, async_always, before_display. A display rule is before_display.');
+        await expect(discovery.discoverTableBehavior('incident', { categories: ['business_rules'], when: ['before', 'after', 'async', 'async_always', 'before_display'] })).resolves.toBeDefined();
+    });
+
+    it.each([
+        ['maxBytes', { maxBytes: 100 }, 'maxBytes must be'],
+        ['dependencyDepth without dependencies', { dependencyDepth: 1 as const }, 'dependencyDepth requires dependencies'],
+        ['an unknown detail', { details: ['bodies' as never] }, 'Unknown behavior detail'],
+        ['an unknown category among valid ones', { categories: ['business_rules', 'acls' as never] }, 'Select at least one valid behavior category'],
+        ['no category', { categories: [] }, 'Select at least one valid behavior category'],
+        ['a cursor of another query', { cursors: { flows: 'e30' } }, 'Invalid cursor']
+    ])('refuses %s before anything is read', async (_what, options, message) => {
+        await expect(discovery.discoverTableBehavior('incident', options)).rejects.toThrow(message);
+        expect(calls).toHaveLength(0);
     });
 
     it('rejects unsafe references and query injection before any reads', async () => {
@@ -237,6 +283,19 @@ describe('TableBehaviorDiscovery', () => {
             const result = await primed.discoverTableBehavior('incident', { categories: [...categories] });
             expect(result.categories).toEqual(plain.categories);
             expect(calls.filter(call => call.table === 'sys_dictionary')).toHaveLength(0);
+        });
+
+        it('reads the column lists ahead when it has no shared reader too: one dictionary read, not one per table', async () => {
+            // nex behavior and the MCP discover_table_behavior call it on its own. They used to make a lookup per
+            // metadata table; a table profile, which shares a primed reader, did not.
+            rows.sys_script = [{ sys_id: id(1), collection: 'incident', name: 'Own', active: 'true', when: 'before' }];
+            rows.sys_ui_action = [{ sys_id: id(2), table: 'incident', name: 'Resolve', active: 'true' }];
+            calls = [];
+            const result = await discovery.discoverTableBehavior('incident', { categories: ['business_rules', 'ui_actions'] });
+            expect(result.categories.map(section => section.items.length)).toEqual([1, 1]);
+            const dictionary = calls.filter(call => call.table === 'sys_dictionary');
+            expect(dictionary).toHaveLength(1);
+            expect(dictionary[0].query).toContain('nameIN');
         });
 
         it('still refuses to query a table that lacks the column it filters on', async () => {

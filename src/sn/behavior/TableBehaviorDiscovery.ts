@@ -5,12 +5,13 @@ import { isPolicyRefusal } from '../../policy/PolicyRefusal';
 import { stripSecretsFromError } from '../../util/redact';
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { FlowManager } from '../flow/FlowManager';
+import { totalOf } from '../internal/ListTotal';
 import { TableHierarchy } from '../table/TableHierarchy';
 import { gatedRead } from '../table/internal/RequestGate';
-import type { TableReader } from '../table/internal/TableReader';
+import { TableReader } from '../table/internal/TableReader';
 import { isTableReadError } from '../table/TableReadError';
 import {
-    BEHAVIOR_CATEGORIES, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
+    BEHAVIOR_CATEGORIES, BUSINESS_RULE_WHEN, BehaviorCategory, BehaviorCategoryResult, BehaviorConfiguration,
     BehaviorDependency, BehaviorDetail, BehaviorDetailOptions, BehaviorDetailsResult,
     BehaviorItem, BehaviorKind, BehaviorReference, BehaviorRelatedRecord, BehaviorWarning,
     TableBehaviorOptions, TableBehaviorResult
@@ -70,6 +71,20 @@ const bool = (value: unknown): boolean | undefined => ['true', '1'].includes(str
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const key = (ref: BehaviorReference): string => `${ref.kind}:${ref.sourceTable}:${ref.sysId}`;
 
+/** The table and options that can be refused without asking the instance: refused before anything is read. */
+function checkOptions(table: string, options: TableBehaviorOptions): void {
+    if (table.length > 160 || !TABLE_NAME.test(table)) throw new Error('Invalid table name.');
+    const categories = options.categories ?? BEHAVIOR_CATEGORIES;
+    if (!categories.length || categories.some(value => !BEHAVIOR_CATEGORIES.includes(value))) throw new Error('Select at least one valid behavior category.');
+    const limit = options.limit ?? 50;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer from 1 to 200.');
+    if (options.name && (options.name.length > 128 || /[\^\r\n]/.test(options.name))) throw new Error('name must be at most 128 characters and cannot contain encoded-query operators.');
+    if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !RECORD_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
+    if (options.when && (!options.when.length || options.when.length > 10 || options.when.some(value => !(BUSINESS_RULE_WHEN as readonly string[]).includes(value)))) {
+        throw new Error(`when must list 1 to 10 values of sys_script.when, as stored: ${BUSINESS_RULE_WHEN.join(', ')}. A display rule is before_display.`);
+    }
+}
+
 class ReadFailure extends Error {
     constructor(readonly warning: BehaviorWarning) { super(warning.message); }
 }
@@ -98,7 +113,15 @@ export class TableBehaviorDiscovery {
 
     /** Discover active, applicable configuration; request optional detail without an extra call. */
     public async discoverTableBehavior(table: string, options: TableBehaviorOptions = {}): Promise<TableBehaviorResult> {
-        return new Reader(this._instance, options, this._reader).discover(table, options);
+        const own = this._reader === undefined ? new TableReader(this._instance) : undefined;
+        // Everything that can be refused is, before the first read: the Reader checks the options it takes.
+        const reader = new Reader(this._instance, options, this._reader ?? own);
+        reader.check(table, options);
+        // On its own, discovery checked the columns of each metadata table one lookup at a time: two or three
+        // requests per table, for twenty tables. A table profile reads them ahead in one batch through the
+        // reader it shares; a caller without one now gets a reader for this call and the same read-ahead.
+        if (own) await own.prime(TableBehaviorDiscovery.sourceTables([...new Set(options.categories ?? BEHAVIOR_CATEGORIES)], { includeInactive: options.includeInactive }));
+        return reader.discover(table, options);
     }
 
     /** Retrieve up to 50 known artifacts without scanning a table's behavior inventory. */
@@ -142,20 +165,21 @@ class Reader {
         return this._flowManager;
     }
 
+    /** Refuses what can be refused without a read: call it before `discover`. */
+    check(table: string, options: TableBehaviorOptions): void {
+        checkOptions(table, options);
+        for (const category of new Set(options.categories ?? BEHAVIOR_CATEGORIES)) this._cursor(options.cursors?.[category], this._signature(table, category, options));
+    }
+
     async discover(table: string, options: TableBehaviorOptions): Promise<TableBehaviorResult> {
-        if (table.length > 160 || !TABLE_NAME.test(table)) throw new Error('Invalid table name.');
         const categories = [...new Set(options.categories ?? BEHAVIOR_CATEGORIES)];
-        if (!categories.length || categories.some(value => !BEHAVIOR_CATEGORIES.includes(value))) throw new Error('Select at least one valid behavior category.');
         const limit = options.limit ?? 50;
-        if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit must be an integer from 1 to 200.');
-        if (options.name && (options.name.length > 128 || /[\^\r\n]/.test(options.name))) throw new Error('name must be at most 128 characters and cannot contain encoded-query operators.');
-        if (options.sysIds && (options.sysIds.length > 50 || options.sysIds.some(id => !RECORD_ID.test(id)))) throw new Error('sysIds must contain at most 50 valid sys_ids.');
         const hierarchy = await this._hierarchy(table);
         const metadataTables = categories.flatMap(category => SOURCES[category]).filter(source => source.table !== 'sys_hub_trigger_instance_v2' || options.includeInactive).map(source => source.table);
         for (let index = 0; index < metadataTables.length; index += 4) await Promise.allSettled(metadataTables.slice(index, index + 4).map(source => this._fields(source)));
         const result: TableBehaviorResult = { table, ancestors: hierarchy.slice(1), requestedDetails: this._details, categories: [], dependencies: [], warnings: [], visibility: 'accessible_configuration' };
         for (const category of categories) {
-            const signature = createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
+            const signature = this._signature(table, category, options);
             const cursor = this._cursor(options.cursors?.[category], signature);
             const section: BehaviorCategoryResult = { category, status: 'complete', items: [], warnings: [] };
             result.categories.push(section);
@@ -223,9 +247,18 @@ class Reader {
                         }
                     }
                     if (options.sysIds?.length) filters += `^sys_idIN${options.sysIds.join(',')}`;
+                    if (options.when?.length && category === 'business_rules') {
+                        this._require(source.table, fields, ['when']);
+                        filters += `^whenIN${[...new Set(options.when)].join(',')}`;
+                    }
                     query = query.split('^NQ').map(part => part + filters).join('^NQ');
                     const take = limit - section.items.length;
-                    const rows = await this._read(source.table, query + '^ORDERBYsys_id', this._columns(source, fields), take + 1, offset);
+                    const { rows, total } = await this._fetch(source.table, query + '^ORDERBYsys_id', this._columns(source, fields), take + 1, offset, true);
+                    // ACLs remove rows after the window is selected. A short (even empty) window can have a successor.
+                    const end = offset + take + 1;
+                    if (total !== undefined && Math.min(total, end) - offset > rows.length) {
+                        section.warnings.push({ code: 'permission_denied', sourceTable: source.table, message: `Some ${source.table} records were counted but not returned; this user may not be able to read them.` });
+                    }
                     const selected = rows.slice(0, take);
                     const items = selected.map(row => this._item(category, source, row, fields, table));
                     await this._attachRelated(category, items);
@@ -245,7 +278,11 @@ class Reader {
                         }
                     }
                     if (section.nextCursor) break;
-                    if (rows.length > take) { section.nextCursor = this._encode({ source: sourceIndex, offset: offset + selected.length, signature }); break; }
+                    if (rows.length > take || (total !== undefined && end < total)) {
+                        // A visible lookahead row belongs to the next page. Otherwise the entire window was consumed.
+                        section.nextCursor = this._encode({ source: sourceIndex, offset: rows.length > take ? offset + take : end, signature });
+                        break;
+                    }
                     if (section.items.length >= limit && sourceIndex + 1 < sources.length) { section.nextCursor = this._encode({ source: sourceIndex + 1, offset: 0, signature }); break; }
                 } catch (error) { section.warnings.push(this._warning(error, source.table)); }
             }
@@ -385,24 +422,24 @@ class Reader {
         const cacheKey = JSON.stringify([table, query, fields, limit, offset]);
         let pending = this._reads.get(cacheKey);
         if (pending === undefined) {
-            pending = this._fetch(table, query, fields, limit, offset);
+            pending = this._fetch(table, query, fields, limit, offset).then(page => page.rows);
             this._reads.set(cacheKey, pending);
         }
         return pending;
     }
 
-    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number): Promise<Row[]> {
+    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number, count = false): Promise<{ rows: Row[]; total?: number }> {
         // Through the gate every table reader of this instance shares: a few at a time, and a read the instance
         // put off (202) is asked again.
         const response = await gatedRead(this._instance, () => this._api.get<{ result: unknown }>(table, {
             sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: limit, sysparm_offset: offset,
-            sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', sysparm_no_count: 'true'
+            sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', ...(count ? {} : { sysparm_no_count: 'true' })
         }));
         if (response?.status === 401) throw new Error('Authentication failed (401) while reading table behavior.');
         if (response?.status !== 200) throw new ReadFailure({ code: response?.status === 403 ? 'permission_denied' : response?.status === 404 ? 'not_found' : 'request_failed', message: `Reading ${table} failed (HTTP ${response?.status ?? 'unknown'}).`, sourceTable: table });
         const rows = response.bodyObject?.result;
         if (!Array.isArray(rows) || rows.some(row => !record(row))) throw new ReadFailure({ code: 'malformed_response', message: `Invalid table response from ${table}.`, sourceTable: table });
-        return rows as Row[];
+        return { rows: rows as Row[], total: totalOf(response.headers) };
     }
 
     private _warning(error: unknown, sourceTable?: string): BehaviorWarning {
@@ -411,6 +448,11 @@ class Reader {
         if (clean instanceof Error && /401|authentication|unauthorized|session|csrf|token|stale|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|fetch failed|No response|Body not XML/i.test(clean.message)) throw clean;
         if (clean instanceof ReadFailure) return clean.warning;
         return { code: 'request_failed', message: `Read failed${sourceTable ? ` for ${sourceTable}` : ''}. Check connection and metadata access.`, sourceTable };
+    }
+
+    /** What a cursor is good for: the same table, category and filters. */
+    private _signature(table: string, category: BehaviorCategory, options: TableBehaviorOptions): string {
+        return createHash('sha256').update(JSON.stringify({ table, category, ...(options.includeGlobal === undefined ? {} : { global: options.includeGlobal }), ...(options.when?.length ? { when: [...new Set(options.when)].sort() } : {}), inherited: options.includeInherited !== false, inactive: options.includeInactive === true, name: options.name, ids: options.sysIds, details: this._details })).digest('hex');
     }
 
     private _cursor(value: string | undefined, signature: string): Cursor {

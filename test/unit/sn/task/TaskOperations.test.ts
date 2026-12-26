@@ -188,32 +188,32 @@ describe('TaskOperations - Unit Tests', () => {
     });
 
     describe('assignTask', () => {
-        it('should assign task to a user', async () => {
-            const mockRecord = { sys_id: 'inc123', assigned_to: 'user-abc' };
-            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse(mockRecord));
+        const USER_ID = 'a'.repeat(32);
+        const GROUP_ID = 'b'.repeat(32);
+        /** The lookups answer by table: who "admin" is, and which group "Service Desk" is. */
+        const directory = (users: object[] = [{ sys_id: USER_ID, user_name: 'admin' }], groups: object[] = [{ sys_id: GROUP_ID, name: 'Service Desk' }]) => {
+            mockRequestHandler.get.mockImplementation((async (request: { path: string }) =>
+                createMockResponse(request.path.endsWith('/sys_user') ? users : request.path.endsWith('/sys_user_group') ? groups : [])) as never);
+        };
 
-            const result = await taskOps.assignTask({
-                table: 'incident',
-                recordSysId: 'inc123',
-                assignedTo: 'user-abc'
-            });
-
+        it('finds the user by user_name and sends the sys_id', async () => {
+            // The platform stores whatever it is given in a reference field: a user_name that no user has was
+            // saved as the assignee, and the call reported success. Seen on a real instance.
+            directory();
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: { link: 'x', value: USER_ID } }));
+            const result = await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'admin' });
             expect(result.sys_id).toBe('inc123');
-            expect(mockRequestHandler.put).toHaveBeenCalledTimes(1);
+            expect(JSON.stringify(mockRequestHandler.put.mock.calls[0])).toContain(`"assigned_to":"${USER_ID}"`);
+            expect(JSON.stringify(mockRequestHandler.put.mock.calls[0])).not.toContain('"assigned_to":"admin"');
         });
 
-        it('should assign task to user and group', async () => {
-            const mockRecord = { sys_id: 'inc123', assigned_to: 'user-abc', assignment_group: 'group-xyz' };
-            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse(mockRecord));
-
-            const result = await taskOps.assignTask({
-                table: 'incident',
-                recordSysId: 'inc123',
-                assignedTo: 'user-abc',
-                assignmentGroup: 'group-xyz'
-            });
-
-            expect(result.sys_id).toBe('inc123');
+        it('takes a sys_id as it is, and sets the user and the group together', async () => {
+            directory();
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: USER_ID, assignment_group: GROUP_ID }));
+            await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: USER_ID, assignmentGroup: 'Service Desk' });
+            const body = JSON.stringify(mockRequestHandler.put.mock.calls[0]);
+            expect(body).toContain(`"assigned_to":"${USER_ID}"`);
+            expect(body).toContain(`"assignment_group":"${GROUP_ID}"`);
         });
 
         it('should throw error if table is empty', async () => {
@@ -239,23 +239,83 @@ describe('TaskOperations - Unit Tests', () => {
         });
 
         it('assigns to a group alone, and does not touch assigned_to', async () => {
-            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: '', assignment_group: { link: 'x', value: 'group-xyz' } }));
+            directory();
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: '', assignment_group: { link: 'x', value: GROUP_ID } }));
             await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' });
-            const sent = JSON.stringify(mockRequestHandler.put.mock.calls[0]);
-            expect(sent).toContain('"assignment_group":"Service Desk"');
-            expect(sent).not.toContain('assigned_to');
+            const body = JSON.stringify(mockRequestHandler.put.mock.calls[0]);
+            expect(body).toContain(`"assignment_group":"${GROUP_ID}"`);
+            expect(body).not.toContain('assigned_to');
         });
 
-        it('fails when the instance saved the user or the group empty: it answers 200 for a name it cannot find', async () => {
-            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: '', assignment_group: '' }));
+        it('refuses a user or a group the instance does not have, and writes nothing', async () => {
+            directory([], []);
             await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'nosuchuser' }))
-                .rejects.toThrow('The instance did not find user "nosuchuser": the field was saved empty.');
-            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: { link: 'x', value: 'user-abc' }, assignment_group: { link: 'x', value: '' } }));
-            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'admin', assignmentGroup: 'No such group' }))
-                .rejects.toThrow('The instance did not find group "No such group"');
+                .rejects.toThrow('No user has the sys_id or user_name "nosuchuser" (sys_user). Nothing was changed.');
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'No such group' }))
+                .rejects.toThrow('No group has the sys_id or name "No such group" (sys_user_group). Nothing was changed.');
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        /** An instance that ignores case, and answers in windows with the total. */
+        const windows = (records: object[]) => {
+            mockRequestHandler.get.mockImplementation((async (request: { query: Record<string, number> }) => {
+                const { sysparm_limit: limit, sysparm_offset: offset = 0 } = request.query;
+                return { ...createMockResponse(records.slice(offset, offset + limit)), headers: { 'x-total-count': String(records.length) } };
+            }) as never);
+        };
+        const others = (count: number) => Array.from({ length: count }, (_unused, index) => ({ sys_id: `d${String(index).padStart(31, '0')}`, name: 'service desk' }));
+
+        it('sees a second group of the same name after any number that differ only by case', async () => {
+            windows([{ sys_id: GROUP_ID, name: 'Service Desk' }, ...others(150), { sys_id: 'e'.repeat(32), name: 'Service Desk' }]);
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' }))
+                .rejects.toThrow(`2 groups have the name "Service Desk": ${GROUP_ID}, ${'e'.repeat(32)}.`);
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('refuses, rather than guess, when 1000 records did not settle the name', async () => {
+            windows([{ sys_id: GROUP_ID, name: 'Service Desk' }, ...others(1200)]);
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' })).rejects.toThrow('More than 1000 groups match the name "Service Desk"');
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('takes a sys_id over names equal to it, wherever it comes, and lists only a few of many', async () => {
+            const given = 'f'.repeat(32);
+            const same = others(120).map(group => ({ ...group, name: given }));
+            windows([...same, { sys_id: given, name: 'Network' }]);
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assignment_group: given }));
+            await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: given });
+            expect(JSON.stringify(mockRequestHandler.put.mock.calls[0])).toContain(`"assignment_group":"${given}"`);
+            windows(same);
+            const error = await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: given }).catch(e => e);
+            expect(error.message).toContain('120 groups have the name');
+            expect(error.message.match(/d0{20}/g)).toHaveLength(5);
+        });
+
+        it('refuses a name two groups share, and one the instance matched loosely', async () => {
+            directory(undefined, [{ sys_id: GROUP_ID, name: 'Service Desk' }, { sys_id: 'c'.repeat(32), name: 'Service Desk' }]);
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' }))
+                .rejects.toThrow(`2 groups have the name "Service Desk": ${GROUP_ID}, ${'c'.repeat(32)}. Pass the sys_id of the one meant.`);
+            // An instance that ignored the query, or matched without regard to case, returns a row that is not the one asked for.
+            directory([{ sys_id: USER_ID, user_name: 'Admin' }]);
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'admin' })).rejects.toThrow('No user has the sys_id or user_name "admin"');
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('doubles a caret in the name, so that it cannot add a condition to the lookup', async () => {
+            directory([]);
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'a^ORactive=true' })).rejects.toThrow('No user has');
+            expect(JSON.stringify(mockRequestHandler.get.mock.calls[0])).toContain('user_name=a^^ORactive=true');
+        });
+
+        it('reports a record a rule on the instance changed on the way in', async () => {
+            directory();
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: '', assignment_group: '' }));
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'admin' }))
+                .rejects.toThrow(`The instance saved the record, but not as asked: assigned_to (sent ${USER_ID}, saved "")`);
         });
 
         it('should throw error on failed API call', async () => {
+            directory([{ sys_id: USER_ID, user_name: 'user-abc' }]);
             mockRequestHandler.put.mockResolvedValueOnce(createErrorResponse(404));
 
             await expect(taskOps.assignTask({

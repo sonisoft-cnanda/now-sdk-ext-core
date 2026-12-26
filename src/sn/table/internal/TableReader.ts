@@ -35,7 +35,7 @@ export const parentHidden = (row: Row): boolean => row.super_class === undefined
 const FATAL = /401|authentication|unauthorized|session|csrf|token|stale|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|fetch failed|No response|Body not XML/i;
 
 /** The rows of one read, and how many the query matches when that was asked for. */
-interface Window { rows: Row[]; total?: number }
+export interface Window { rows: Row[]; total?: number }
 
 /** Every row a query matches, as far as this user may read them. */
 export interface AllRows {
@@ -79,6 +79,11 @@ export class TableReader {
     /** Up to `limit` rows. */
     public async read(table: string, query: string, fields: string[], limit: number, offset = 0): Promise<Row[]> {
         return (await this._window(table, query, fields, limit, offset, false)).rows;
+    }
+
+    /** Up to `limit` rows, and how many match in all when the instance says. */
+    public page(table: string, query: string, fields: string[], limit: number): Promise<Window> {
+        return this._window(table, query, fields, limit, 0, true);
     }
 
     /** One window of a query, asked for once however often it is read. `count` asks for the number of matches too. */

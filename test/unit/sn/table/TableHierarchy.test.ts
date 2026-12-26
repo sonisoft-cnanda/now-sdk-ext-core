@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { TableAPIRequest } from '../../../../src/comm/http/TableAPIRequest';
 import { ServiceNowInstance } from '../../../../src/sn/ServiceNowInstance';
 import { TableHierarchy } from '../../../../src/sn/table/TableHierarchy';
 import { isTableReadError, TableReadError } from '../../../../src/sn/table/TableReadError';
@@ -28,6 +29,87 @@ describe('TableHierarchy', () => {
         await expect(hierarchy.chain('u_major_incident')).rejects.toThrow('What u_major_incident inherits is not known');
         // Empty is an answer: a root table.
         expect(await hierarchy.names('task')).toEqual(['task']);
+    });
+
+    describe('search', () => {
+        beforeEach(() => {
+            // Labels as an instance has them: the search is for a caller who has the label and needs the name.
+            fake.rows.sys_db_object = [
+                ...tableRows(['cmdb_ci_server', 'cmdb_ci_computer', 'cmdb_ci'], ['incident', 'task'], ['incident_task', 'task'], ['u_major_incident', 'incident']),
+            ];
+            const label = (name: string, value: string) => { table(name).label = value; };
+            label('cmdb_ci', 'Configuration Item'); label('cmdb_ci_computer', 'Computer'); label('cmdb_ci_server', 'Server');
+            label('incident', 'Incident'); label('incident_task', 'Incident Task'); label('u_major_incident', 'Major incident'); label('task', 'Task');
+            table('incident')['sys_scope.scope'] = 'global';
+            table('incident').is_extendable = 'true';
+            table('incident')['number_ref.prefix'] = 'INC';
+        });
+
+        it('finds a table by its label and gives the name, with the table it extends by name', async () => {
+            const result = await hierarchy.search('Server');
+            expect(result).toEqual({ term: 'Server', total: 1, truncated: false,
+                tables: [{ name: 'cmdb_ci_server', label: 'Server', sysId: table('cmdb_ci_server').sys_id, extends: { name: 'cmdb_ci_computer', label: 'Computer' }, matched: 'both' }] });
+        });
+
+        it('puts an exact name first, then an exact label, then what starts with the term, then the rest by name', async () => {
+            const result = await hierarchy.search('incident');
+            expect(result.tables.map(found => found.name)).toEqual(['incident', 'incident_task', 'u_major_incident']);
+            expect(result.tables[0]).toMatchObject({ scope: 'global', extendable: true, numberPrefix: 'INC', extends: { name: 'task', label: 'Task' }, matched: 'both' });
+            expect(result.total).toBe(3);
+        });
+
+        it('finds the table asked for by name among more matches than it reads', async () => {
+            // Every one of these sorts before `task`; the first 500 by name do not reach it.
+            fake.rows.sys_db_object = tableRows(...Array.from({ length: 600 }, (_unused, index) => [`a_${String(index).padStart(3, '0')}_task`]), ['task'], ['incident', 'task']);
+            const result = await hierarchy.search('task', { limit: 3 });
+            expect(result.tables[0].name).toBe('task');
+            expect(result.truncated).toBe(true);
+        });
+
+        it('says that more match when rows of the page are hidden', async () => {
+            fake.rows.sys_db_object = tableRows(...Array.from({ length: 600 }, (_unused, index) => [`a_${String(index).padStart(3, '0')}_task`]));
+            fake.hidden = (_table, row) => String(row.name) < 'a_300';
+            expect(await hierarchy.search('task')).toMatchObject({ truncated: true, total: 200 });
+        });
+
+        it('says where the term was found', async () => {
+            const result = await hierarchy.search('Item');
+            expect(result.tables).toEqual([expect.objectContaining({ name: 'cmdb_ci', label: 'Configuration Item', matched: 'label' })]);
+            expect(result.tables[0]).not.toHaveProperty('extends');
+        });
+
+        it('returns an empty list for no match, and asks once', async () => {
+            expect(await hierarchy.search('no_such_thing')).toEqual({ term: 'no_such_thing', tables: [], total: 0, truncated: false });
+            expect(fake.callsTo('sys_db_object')).toHaveLength(1);
+        });
+
+        it('keeps to the limit and still counts every match', async () => {
+            const result = await hierarchy.search('incident', { limit: 1 });
+            expect(result.tables.map(found => found.name)).toEqual(['incident']);
+            expect(result.total).toBe(3);
+        });
+
+        it('does not take a row the instance returned that does not match the term', async () => {
+            // An instance that ignored the search terms would return every table.
+            const all = fake.rows.sys_db_object;
+            jest.spyOn(TableAPIRequest.prototype, 'get').mockImplementation((async (_table: string, params: { sysparm_query?: string }) => ({
+                status: 200,
+                bodyObject: { result: (params.sysparm_query ?? '').startsWith('sys_idIN') ? all.filter(row => (params.sysparm_query ?? '').includes(row.sys_id as string)) : all }
+            })) as never);
+            const result = await new TableHierarchy({} as ServiceNowInstance).search('Computer');
+            expect(result.tables.map(found => found.name)).toEqual(['cmdb_ci_computer']);
+            expect(result.total).toBe(1);
+        });
+
+        it.each([[''], ['   '], ['a^ORname=b'], ['x'.repeat(81)], ['two\nlines'], ['javascript:gs.getUserID()']])('refuses the term %j before asking the instance', async term => {
+            await expect(hierarchy.search(term)).rejects.toThrow('A table search needs a term of 1 to 80 characters');
+            expect(fake.calls).toHaveLength(0);
+        });
+
+        it('throws when the tables cannot be read', async () => {
+            fake.failures.sys_db_object = 403;
+            await expect(hierarchy.search('incident')).rejects.toMatchObject({ name: 'TableReadError' });
+        });
     });
 
     describe('chain', () => {
