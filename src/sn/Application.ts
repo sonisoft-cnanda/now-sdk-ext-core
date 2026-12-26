@@ -98,11 +98,12 @@ export class Application {
     async uninstallApplication(userSession, appID, scopeId, sys_class_name, logger) {
         const uninstallStoreApp = sys_class_name === 'sys_store_app';
         const progressID = await this.uninstallScopedApp(userSession, appID, uninstallStoreApp);
+        // Each of these used to be `throw new Error()`: a failed uninstall had an empty message.
         if (!(await (monitorUninstallWorkerCompletion)(userSession, progressID, this._logger))) {
-            throw new Error();
+            throw new Error(`The uninstall of application ${appID} did not complete: its progress worker reported failure or stopped responding.`);
         }
         if (!(await this.monitorMutexRelease(userSession, this._logger))) {
-            throw new Error();
+            throw new Error(`The uninstall of application ${appID} ran, but the instance did not release its application lock in time; it may still be finishing.`);
         }
         await this.verifyAppUninstall(scopeId, userSession, uninstallStoreApp);
     }
@@ -174,7 +175,7 @@ export class Application {
             if (uninstallStoreApp && scopeMetadata.active === 'false') {
                 return;
             }
-            throw new Error();
+            throw new Error(`The uninstall reported success, but scope ${scopeId} is still on the instance.`);
         }
     }
 

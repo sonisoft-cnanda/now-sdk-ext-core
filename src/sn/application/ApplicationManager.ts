@@ -27,6 +27,7 @@ import {
 import { StoreAppRepairError } from "./StoreAppRepairError";
 import { TableAPIRequest } from "../../comm/http/TableAPIRequest";
 import { OperationProgressCallback, createProgressEmitter, toOperationProgress } from "../OperationProgress";
+import { READ_ONLY } from "../../policy/PolicyTypes";
 
 export enum APP_TAB_CONTEXT {
     AVAILABLE_FOR_YOU = "available_for_you",
@@ -66,22 +67,34 @@ export class ApplicationManager {
 
     private _instance:ServiceNowInstance;
 
+   /**
+    * Installs a batch definition from a JSON file, and waits for the install to end.
+    * A caller that has read or validated the file already uses installBatchDefinition: the file can change in between.
+    * @param batchDefinitionPath Path to the batch definition JSON file
+    * @returns true when the install completed
+    * @throws Error when the instance does not accept the batch, or when the install fails or times out
+    */
    public async installBatch(batchDefinitionPath:string) : Promise<boolean> {
-
     const batchDefinitionRequest = fs.readFileSync(batchDefinitionPath, 'utf8');
     this._logger.info(`Batch definition loaded from: ${batchDefinitionPath}`);
-    const batchInstall = JSON.parse(batchDefinitionRequest) as BatchInstallation;
+    return this.installBatchDefinition(JSON.parse(batchDefinitionRequest) as object);
+   }
 
-    const batchDefinitionJson = JSON.stringify(batchInstall);
-    this._logger.info(`Batch definition: ${batchDefinitionJson}`);
-    const result = await this.executeBatchInstallRequest(batchInstall);
+   /**
+    * Installs a batch definition that is already parsed, and waits for the install to end.
+    * @param batchDefinition What the JSON file holds (name, packages), or a BatchInstallation. Sent as it is.
+    * @returns true when the install completed
+    * @throws Error when the instance does not accept the batch, or when the install fails or times out
+    */
+   public async installBatchDefinition(batchDefinition:object) : Promise<boolean> {
+    this._logger.info(`Batch definition: ${JSON.stringify(batchDefinition)}`);
+    const result = await this.executeBatchInstallRequest(batchDefinition);
     this._logger.info(`Batch install result: ${JSON.stringify(result)}`);
     this._logger.info(`Batch install links: ${JSON.stringify(result.result.links)}`);
 
     if(result.result.links && result.result.links.progress){
         await this.waitForBatchInstallCompletion(result.result);
     }
-
 
     return true;
    }
@@ -139,10 +152,12 @@ export class ApplicationManager {
     
     const request:HTTPRequest = { method: 'POST', path: this.BATCH_API_URL, headers: { 'Content-Type': 'application/json' }, query: null, json:batchDefinitionRequest, body:null};
     const resp:IHttpResponse<BatchInstallResultResponse> = await this._req.post<BatchInstallResultResponse>(request);
-    if(resp.status == 200){
+    // A response that is not a 200 with a result used to come back as null, and the caller then failed with
+    // "Cannot read properties of null (reading 'result')", which says nothing about the install.
+    if(resp.status == 200 && resp.bodyObject?.result){
         return resp.bodyObject;
     }
-    return null;
+    throw new Error(`The batch install was not accepted (${this.BATCH_API_URL}, HTTP ${resp?.status ?? 'no response'}).`);
    }
 
    private async getBatchProgress(batchInstallResult:BatchInstallResult){
@@ -326,7 +341,10 @@ export class ApplicationManager {
            headers: { 'Content-Type': 'application/json' },
            query: queryParams,
            json: options.requestBody || {},
-           body: null
+           body: null,
+           // A search that travels as a POST: the body carries the filter, and nothing on the instance changes.
+           // Undeclared, it was classed as a write, and --read-only refused a Store search.
+           requires: READ_ONLY
        };
 
        const resp: IHttpResponse<StoreAppSearchResponse> = await this._req.post<StoreAppSearchResponse>(request);

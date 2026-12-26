@@ -670,3 +670,7 @@ async function findMandatoryReferences() {
 - [Application Manager](./ApplicationManager.md)
 - [API Reference](./APIReference.md)
 - [Examples](./Examples.md)
+
+## What could not be read
+
+An optional part (choices, relationships, UI policies, business rules) that the instance refuses is left empty and named in `warnings`; an empty list without a warning means there are none. Columns that cannot be read throw. Choices are the active ones of one language (`language`, `en` by default), in list order.

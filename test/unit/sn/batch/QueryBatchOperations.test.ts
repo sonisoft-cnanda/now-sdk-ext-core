@@ -72,6 +72,16 @@ describe('QueryBatchOperations - Unit Tests', () => {
         });
     });
 
+    it.each(['put', 'delete'] as const)('stops at the first policy refusal on %s and preserves the refusal', async verb => {
+        const { refusalFor } = await import('../../../../src/policy/PolicyRefusal');
+        const refusal = refusalFor('write', 'test');
+        mockRequestHandler.get.mockResolvedValue(createMockResponse({ result: [{ sys_id: 'a1' }, { sys_id: 'a2' }] }));
+        mockRequestHandler[verb].mockRejectedValue(refusal);
+        const options = { table: 'incident', query: 'active=true', confirm: true };
+        await expect(verb === 'put' ? queryBatch.queryUpdate({ ...options, data: { urgency: '3' } }) : queryBatch.queryDelete(options)).rejects.toBe(refusal);
+        expect(mockRequestHandler[verb]).toHaveBeenCalledTimes(1);
+    });
+
     describe('queryUpdate', () => {
         it('should perform dry run by default', async () => {
             mockRequestHandler.get.mockResolvedValue(

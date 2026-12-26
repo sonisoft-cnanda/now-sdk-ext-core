@@ -272,6 +272,13 @@ export interface ColumnRemoveOptions {
      * (its Field Deletion Cleanup rule). They must belong to the column's application; another application's are refused.
      */
     acknowledgeDependentDeletes?: boolean;
+    /**
+     * Required when the column has choices of its own (`sys_choice` rows for this table and column). The platform
+     * keeps them when it deletes the column, and once the column is gone the choice commands refuse them
+     * (`column_not_found`): they can then only be removed in the platform UI. Remove them first with
+     * `removeChoice`, or set this to leave them behind knowingly.
+     */
+    acknowledgeOrphanChoices?: boolean;
     /** The column's application. */
     scope: MetadataScopeRef;
     /** In progress set of that application. The DELETE captures follow it; it need not be the user's current set. */

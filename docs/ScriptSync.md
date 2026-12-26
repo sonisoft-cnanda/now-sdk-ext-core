@@ -501,3 +501,7 @@ async function roundTrip(scriptName: string) {
 - [Application Manager](./ApplicationManager.md)
 - [API Reference](./APIReference.md)
 - [Examples](./Examples.md)
+
+## Which record
+
+A name must match exactly one record. When several share it, nothing is read or written: the result has `error: 'Ambiguous name'` and `matches`, the candidates with their sys_ids. Pass `sysId` to name the record; its name must equal `scriptName`, or the result is `Name mismatch`. Leave `scriptName` empty to go by the sys_id alone.

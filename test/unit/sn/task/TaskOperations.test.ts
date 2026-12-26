@@ -232,12 +232,27 @@ describe('TaskOperations - Unit Tests', () => {
             })).rejects.toThrow('Record sys_id is required');
         });
 
-        it('should throw error if assignedTo is empty', async () => {
-            await expect(taskOps.assignTask({
-                table: 'incident',
-                recordSysId: 'inc123',
-                assignedTo: ''
-            })).rejects.toThrow('Assigned to value is required');
+        it('needs a user, a group, or both', async () => {
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: '' }))
+                .rejects.toThrow('A user (assignedTo), a group (assignmentGroup), or both are required');
+            expect(mockRequestHandler.put).not.toHaveBeenCalled();
+        });
+
+        it('assigns to a group alone, and does not touch assigned_to', async () => {
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: '', assignment_group: { link: 'x', value: 'group-xyz' } }));
+            await taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignmentGroup: 'Service Desk' });
+            const sent = JSON.stringify(mockRequestHandler.put.mock.calls[0]);
+            expect(sent).toContain('"assignment_group":"Service Desk"');
+            expect(sent).not.toContain('assigned_to');
+        });
+
+        it('fails when the instance saved the user or the group empty: it answers 200 for a name it cannot find', async () => {
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: '', assignment_group: '' }));
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'nosuchuser' }))
+                .rejects.toThrow('The instance did not find user "nosuchuser": the field was saved empty.');
+            mockRequestHandler.put.mockResolvedValueOnce(createMockResponse({ sys_id: 'inc123', assigned_to: { link: 'x', value: 'user-abc' }, assignment_group: { link: 'x', value: '' } }));
+            await expect(taskOps.assignTask({ table: 'incident', recordSysId: 'inc123', assignedTo: 'admin', assignmentGroup: 'No such group' }))
+                .rejects.toThrow('The instance did not find group "No such group"');
         });
 
         it('should throw error on failed API call', async () => {

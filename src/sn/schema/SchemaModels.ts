@@ -9,8 +9,11 @@ export interface TableSchemaOptions {
     /** Include internal type codes from sys_dictionary */
     includeTypeCodes?: boolean;
 
-    /** Include choice tables (sys_choice) for fields with choices */
+    /** Include choice tables (sys_choice) for fields with choices: active choices in `language`, in list order. */
     includeChoiceTables?: boolean;
+
+    /** Language of the choices returned with `includeChoiceTables`. Default `en`. */
+    language?: string;
 
     /** Include relationship information */
     includeRelationships?: boolean;
@@ -98,6 +101,12 @@ export interface TableSchema {
         when: string;
         active: boolean;
     }>;
+
+    /**
+     * What could not be read, or was cut short. A part named here is incomplete or missing: an empty list beside a
+     * warning means "not read", not "none". Absent when everything asked for was read to the end.
+     */
+    warnings?: string[];
 }
 
 // ============================================================
@@ -202,6 +211,9 @@ export interface SysDbObjectRecord {
 
     /** Super class (parent table) reference */
     super_class?: string | { link: string; value: string; display_value?: string };
+
+    /** The parent table's name, asked for by dot-walk: `super_class` itself is a sys_id. */
+    'super_class.name'?: string;
 
     /** Additional fields */
     [key: string]: unknown;

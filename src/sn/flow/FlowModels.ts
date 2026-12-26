@@ -863,7 +863,7 @@ export interface FlowLogEntry {
     /** Log entry sys_id */
     sysId: string;
 
-    /** Log level (numeric string, e.g. "2" for info, "-1" for error) */
+    /** Log level as stored: "2" error, "1" warning, "0" information, "-1" debug (the choices of sys_flow_log.level). */
     level: string;
 
     /** Log message text */

@@ -260,10 +260,10 @@ export interface ActivitySpec {
  * Specification for a transition between activities in a complete workflow.
  */
 export interface TransitionSpec {
-    /** The id or name of the source activity */
+    /** The source activity: its `id`, its index in `activities`, or its name when only one activity has it */
     from: string;
 
-    /** The id or name of the target activity */
+    /** The target activity: its `id`, its index in `activities`, or its name when only one activity has it */
     to: string;
 
     /** Optional condition sys_id for this transition */
@@ -307,7 +307,7 @@ export interface CompleteWorkflowSpec {
     /** Whether to publish the workflow after creation */
     publish?: boolean;
 
-    /** The id or name of the start activity (required if publish=true) */
+    /** The start activity: its `id`, its index in `activities`, or its unique name (required if publish=true) */
     startActivity?: string;
 }
 

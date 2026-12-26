@@ -4,6 +4,9 @@
  */
 
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { ServiceNowInstance, ServiceNowSettingsInstance } from '../../../../src/sn/ServiceNowInstance';
 import { createGetCredentialsMock } from '../../__mocks__/servicenow-sdk-mocks';
 import { ApplicationManager, APP_TAB_CONTEXT } from '../../../../src/sn/application/ApplicationManager';
@@ -540,6 +543,36 @@ describe('ApplicationManager - Unit Tests', () => {
         });
     });
 
+    describe('installBatchDefinition', () => {
+        const definition = { name: 'Release 1', packages: [{ id: 'app1', type: 'application', requested_version: '1.0.0' }] };
+        const accepted = { status: 200, bodyObject: { result: { links: {} } } } as unknown as IHttpResponse<unknown>;
+        const posted = () => (mockRequestHandler.post.mock.calls as unknown as Array<[{ path: string; json: unknown }]>)[0][0];
+
+        it('installs a parsed definition, with the request installBatch sends for the file', async () => {
+            mockRequestHandler.post.mockResolvedValue(accepted);
+            expect(await appManager.installBatchDefinition(definition)).toBe(true);
+            const fromObject = posted();
+            expect(fromObject).toMatchObject({ path: '/api/sn_cicd/app/batch/install', json: definition });
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-batch-'));
+            try {
+                const file = path.join(dir, 'batch.json');
+                fs.writeFileSync(file, JSON.stringify(definition));
+                mockRequestHandler.post.mockClear();
+                const parsed = jest.spyOn(appManager, 'installBatchDefinition');
+                expect(await appManager.installBatch(file)).toBe(true);
+                expect(posted()).toEqual(fromObject);
+                expect(parsed).toHaveBeenCalledWith(definition);
+            } finally {
+                fs.rmSync(dir, { force: true, recursive: true });
+            }
+        });
+
+        it('says that the batch was not accepted, with the status', async () => {
+            mockRequestHandler.post.mockResolvedValue({ status: 400, bodyObject: null } as unknown as IHttpResponse<unknown>);
+            await expect(appManager.installBatchDefinition(definition)).rejects.toThrow('The batch install was not accepted (/api/sn_cicd/app/batch/install, HTTP 400).');
+        });
+    });
+
     describe('Method existence', () => {
         it('should have getApplicationDetails method', () => {
             expect(typeof appManager.getApplicationDetails).toBe('function');
@@ -595,7 +628,25 @@ describe('ApplicationManager - Unit Tests', () => {
     // Store Application Management Tests
     // ============================================================
 
+    describe('a batch install the instance does not accept', () => {
+        it('fails with the status, where it used to fail reading a property of null', async () => {
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.post.mockResolvedValue({ data: null, status: 403, statusText: 'Forbidden', headers: {}, config: {}, bodyObject: null } as IHttpResponse<any>);
+            const send = (appManager as unknown as { executeBatchInstallRequest(body: object): Promise<unknown> }).executeBatchInstallRequest.bind(appManager);
+            await expect(send({ name: 'batch', packages: [] })).rejects.toThrow(/^The batch install was not accepted \(.+, HTTP 403\)\.$/);
+        });
+    });
+
     describe('searchApplications', () => {
+        it('declares the search a read, so that --read-only does not refuse it', async () => {
+            // It travels as a POST. Undeclared, the policy gate classed it as a write.
+            mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
+            mockRequestHandler.post.mockResolvedValue({ data: { result: { apps: [] } }, status: 200, statusText: 'OK', headers: {}, config: {}, bodyObject: { result: { apps: [] } } });
+            await appManager.searchApplications({ tabContext: 'available_for_you' });
+            const sent = mockRequestHandler.post.mock.calls[0][0] as { requires?: { verbs: readonly string[] } };
+            expect(sent.requires).toEqual({ verbs: [], target: 'instance' });
+        });
+
         it('should POST to correct URL with tab_context query param', async () => {
             mockAuthHandler.isLoggedIn = jest.fn().mockReturnValue(true);
             mockRequestHandler.post.mockResolvedValue({

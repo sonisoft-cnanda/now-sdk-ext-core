@@ -151,6 +151,7 @@ Each of these is checked before anything is posted (`MetadataScopeError`):
 - The rows holding a value are counted (Stats API, `<column>ISNOTEMPTY`, the table and the tables
   extending it). Any count refuses the removal (`column_has_data`, with `detail.records`) unless
   `acknowledgeDataLoss` is set.
+- `column_has_choices`: choices are defined for the column. Remove them first, or pass `acknowledgeOrphanChoices: true` to leave them behind.
 - The client scripts and UI policy actions the platform would delete are read. Another
   application's refuse the removal (`column_referenced`, with `detail.table` the record's table,
   `sys_script_client` or `sys_ui_policy_action`); the column's own application's need

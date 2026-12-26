@@ -439,6 +439,25 @@ export class WorkflowManager {
         this._logger.info(`Successfully published workflow version ${options.versionSysId}`);
     }
 
+    /** Every activity a transition or the start names must be exactly one of the spec's: by id, index or name. */
+    private _checkReferences(spec: CompleteWorkflowSpec): void {
+        const direct = new Set(spec.activities.flatMap((activity, index) => [String(index), ...(activity.id ? [activity.id] : [])]));
+        const check = (key: string, what: string): void => {
+            // A spec read from a JSON file may give an index as a number.
+            if (direct.has(String(key))) return;
+            const count = spec.activities.filter(activity => activity.name === key).length;
+            if (count > 1) throw new Error(`${what} '${key}' is the name of ${count} activities; give the activity an id and use that`);
+            if (count === 0) throw new Error(`${what} '${key}' not found in activity map`);
+        };
+        for (const transition of spec.transitions ?? []) {
+            check(transition.from, "Transition 'from' activity");
+            check(transition.to, "Transition 'to' activity");
+        }
+        if (!spec.publish) return;
+        if (!spec.startActivity) throw new Error('startActivity is required when publish=true');
+        check(spec.startActivity, 'Start activity');
+    }
+
     /**
      * Create a complete workflow from a single specification.
      * Orchestrates: create workflow -> create version -> create activities ->
@@ -464,6 +483,9 @@ export class WorkflowManager {
         }
 
         this._logger.info(`Creating complete workflow: ${spec.name}`);
+
+        // Before anything is created: a mistake found later leaves half a workflow on the instance.
+        this._checkReferences(spec);
 
         // Step 1: Create workflow
         if (onProgress) {
@@ -493,6 +515,7 @@ export class WorkflowManager {
 
         // Step 3: Create activities
         const activitySysIds: Record<string, string> = {};
+        const namedActivities = new Map<string, string[]>();
 
         for (let i = 0; i < spec.activities.length; i++) {
             const activitySpec = spec.activities[i];
@@ -519,7 +542,19 @@ export class WorkflowManager {
                 activitySysIds[activitySpec.id] = activityResult.activitySysId;
             }
             activitySysIds[String(i)] = activityResult.activitySysId;
+            namedActivities.set(activitySpec.name, [...(namedActivities.get(activitySpec.name) ?? []), activityResult.activitySysId]);
         }
+
+        // A transition or the start activity names an activity by its id, its index, or its name. The name was
+        // documented and never looked up. An id or index wins; a name must belong to exactly one activity.
+        const activityFor = (key: string, what: string): string => {
+            const direct = activitySysIds[key];
+            if (direct) return direct;
+            const named = namedActivities.get(key) ?? [];
+            if (named.length === 1) return named[0];
+            if (named.length > 1) throw new Error(`${what} '${key}' is the name of ${named.length} activities; give the activity an id and use that`);
+            throw new Error(`${what} '${key}' not found in activity map`);
+        };
 
         // Step 4: Create transitions
         const transitionSysIds: string[] = [];
@@ -532,15 +567,8 @@ export class WorkflowManager {
                     onProgress(`Creating transition ${i + 1}/${spec.transitions.length}: '${transitionSpec.from}' -> '${transitionSpec.to}'`);
                 }
 
-                const fromSysId = activitySysIds[transitionSpec.from];
-                const toSysId = activitySysIds[transitionSpec.to];
-
-                if (!fromSysId) {
-                    throw new Error(`Transition 'from' activity '${transitionSpec.from}' not found in activity map`);
-                }
-                if (!toSysId) {
-                    throw new Error(`Transition 'to' activity '${transitionSpec.to}' not found in activity map`);
-                }
+                const fromSysId = activityFor(transitionSpec.from, "Transition 'from' activity");
+                const toSysId = activityFor(transitionSpec.to, "Transition 'to' activity");
 
                 const transitionResult = await this.createTransition({
                     fromActivitySysId: fromSysId,
@@ -562,10 +590,7 @@ export class WorkflowManager {
                 throw new Error('startActivity is required when publish=true');
             }
 
-            const startSysId = activitySysIds[spec.startActivity];
-            if (!startSysId) {
-                throw new Error(`Start activity '${spec.startActivity}' not found in activity map`);
-            }
+            const startSysId = activityFor(spec.startActivity, 'Start activity');
 
             if (onProgress) {
                 onProgress(`Publishing workflow '${spec.name}'`);

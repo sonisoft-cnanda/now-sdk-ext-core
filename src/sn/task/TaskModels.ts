@@ -33,10 +33,10 @@ export interface AssignTaskOptions {
     /** The sys_id of the record to assign */
     recordSysId: string;
 
-    /** The sys_id or user_name of the user to assign to */
-    assignedTo: string;
+    /** The sys_id or user_name of the user to assign to. Optional when `assignmentGroup` is given. */
+    assignedTo?: string;
 
-    /** Optional sys_id of the assignment group */
+    /** The sys_id or name of the assignment group. Optional when `assignedTo` is given. */
     assignmentGroup?: string;
 }
 

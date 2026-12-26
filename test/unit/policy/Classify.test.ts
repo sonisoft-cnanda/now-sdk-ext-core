@@ -279,6 +279,45 @@ describe("tier 1 — scheduled jobs (NSE-28)", () => {
     });
 });
 
+describe("tier 1 — automated test suite runs", () => {
+    // A suite run is a POST, so the default made it a write only and --deny-execute let it through.
+    it.each([
+        ["by sys_id", "/api/sn_cicd/testsuite/run"],
+        ["with a trailing slash", "/api/sn_cicd/testsuite/run/"],
+        ["with a doubled slash", "/api//sn_cicd/testsuite/run"],
+        ["at the versioned address", "/api/sn_cicd/v1/testsuite/run"],
+        ["in another case", "/api/sn_cicd/TestSuite/Run"],
+    ])("requires execute and write for a suite run %s", (_name, path) => {
+        const r = req({ method: "POST", path, query: { test_suite_sys_id: "bfd1455b53001310b6d61901a0490e0c" } });
+        expect(classify(r).verbs.sort()).toEqual(["execute", "write"]);
+        expect(floorFor(r).reasons).toEqual(["automated test suite run"]);
+    });
+
+    it("cannot be lowered by a caller that declares the run a read", () => {
+        const r = req({ method: "POST", path: "/api/sn_cicd/testsuite/run", requires: READ_ONLY });
+        expect(classify(r).verbs.sort()).toEqual(["execute", "write"]);
+    });
+
+    it("leaves reading a run's progress and results alone", () => {
+        expect(classify(req({ method: "GET", path: "/api/sn_cicd/progress/abc" })).verbs).toEqual([]);
+        expect(classify(req({ method: "GET", path: "/api/sn_cicd/testsuite/results/abc" })).verbs).toEqual([]);
+        expect(floorFor(req({ method: "POST", path: "/api/sn_cicd/testsuite/runner" })).reasons).toEqual([]);
+    });
+});
+
+describe("a Store search travels as a POST and is a read", () => {
+    it("needs nothing when the caller declares it, and no floor stops that", () => {
+        const r = req({ method: "POST", path: "/api/sn_appclient/appmanager/apps", requires: READ_ONLY });
+        expect(classify(r).verbs).toEqual([]);
+        expect(floorFor(r).reasons).toEqual([]);
+    });
+
+    it("is still a write when undeclared, and an install is a write whatever is declared", () => {
+        expect(classify(req({ method: "POST", path: "/api/sn_appclient/appmanager/apps" })).verbs).toEqual(["write"]);
+        expect(classify(req({ method: "GET", path: "/api/sn_appclient/appmanager/app/install", requires: READ_ONLY })).verbs).toEqual(["write"]);
+    });
+});
+
 describe("tier 1 — flow designer test and debug runs", () => {
     const PF = "/api/now/processflow";
     const ID = "bfd1455b53001310b6d61901a0490e0c";
