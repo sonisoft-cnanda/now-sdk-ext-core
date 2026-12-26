@@ -212,6 +212,10 @@ export class RecordPages {
             const rows = result as Array<Record<string, unknown>>;
             pages++;
             const pageTotal = totalOf(response.headers);
+            // An empty window may contain only unreadable rows. Without a count we cannot certify an export.
+            if (options.all && pageTotal === undefined) {
+                throw new RecordPageError(`Reading all of ${options.table} requires X-Total-Count. The response omitted a usable count, so completeness cannot be verified. Request a single page instead.`);
+            }
             // The first page's total is what matched; a page after a sys_id counts only what is left after it.
             if (pages === 1) total = pageTotal;
             // An instance that ignored the condition gives the first page again, and would without end. Before anything of

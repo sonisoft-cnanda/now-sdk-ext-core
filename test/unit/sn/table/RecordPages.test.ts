@@ -293,6 +293,13 @@ describe('RecordPages.read', () => {
 });
 
 describe('RecordFile and exportRecords', () => {
+    it('does not certify an empty ACL window without a total as a complete export', async () => {
+        const file = path.join(dir, 'uncounted.jsonl');
+        get.mockResolvedValueOnce({ status: 200, headers: {}, bodyObject: { result: [] } } as never);
+        await expect(exportRecords(instance, { table: 'incident', pageSize: 2, file })).rejects.toThrow('requires X-Total-Count');
+        expect(fs.existsSync(file)).toBe(false);
+    });
+
     it('writes every page to JSON Lines and returns how many, the first three and the file', async () => {
         const file = path.join(dir, 'out.jsonl');
         const result = await exportRecords(instance, { table: 'incident', fields: ['number', 'short_description'], pageSize: 20, file });
