@@ -65,8 +65,8 @@ beforeEach(() => {
         if (failure instanceof Error) throw failure;
         const matched = (rows[table] ?? []).filter(row => matches(row, query.sysparm_query));
         const page = matched.slice(query.sysparm_offset ?? 0, (query.sysparm_offset ?? 0) + query.sysparm_limit);
-        const selected = page.map(row => Object.fromEntries(Object.entries(row).filter(([field]) => query.sysparm_fields.split(',').includes(field))));
-        return { status: failure ?? 200, bodyObject: { result: selected } } as IHttpResponse<T>;
+        const selected = page.filter(row => !row.hidden).map(row => Object.fromEntries(Object.entries(row).filter(([field]) => query.sysparm_fields.split(',').includes(field))));
+        return { status: failure ?? 200, headers: 'sysparm_no_count' in params ? {} : { 'x-total-count': String(matched.length) }, bodyObject: { result: selected } } as IHttpResponse<T>;
     });
     discovery = new TableBehaviorDiscovery(new ServiceNowInstance({ alias: 'behavior-unit', host: 'https://behavior-unit.example' }));
 });
@@ -118,6 +118,16 @@ describe('TableBehaviorDiscovery', () => {
         const result = await discovery.discoverTableBehavior('incident', { categories: ['data_policies'] });
         expect(result.categories[0].items[0].related?.[0].configuration.mandatory).toBe('true');
         expect(calls.find(call => call.table === 'sys_data_policy2')?.query).toContain('model_table=incident');
+    });
+
+    it('continues past a fully hidden window and flags a hidden final row', async () => {
+        rows.sys_script = [1, 2, 3, 4].map(n => ({ sys_id: id(n), collection: 'incident', active: 'true', hidden: n === 3 ? '' : 'yes' }));
+        const first = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], limit: 1 });
+        expect(first.categories[0]).toMatchObject({ items: [], status: 'partial', nextCursor: expect.any(String) });
+        const second = await discovery.discoverTableBehavior('incident', { categories: ['business_rules'], limit: 1, cursors: { business_rules: first.categories[0].nextCursor } });
+        expect(second.categories[0].items.map(item => item.reference.sysId)).toEqual([id(3)]);
+        expect(second.categories[0].nextCursor).toBeUndefined();
+        expect(second.categories[0].warnings).toContainEqual(expect.objectContaining({ code: 'permission_denied' }));
     });
 
     it('paginates without losing records and binds cursors to filters', async () => {
