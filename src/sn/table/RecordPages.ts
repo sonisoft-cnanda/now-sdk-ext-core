@@ -63,9 +63,15 @@ export function pagesBySysId(query: string): boolean {
  * would be ignored), and without a separator at the end. Two carets are a caret in a value, and stay.
  */
 function openEnded(query: string): string {
-    const closed = query.replace(/(?<!\^)((?:\^\^)*)\^EQ\^?$/, '$1');
-    const carets = /\^*$/.exec(closed)[0].length;
-    return carets % 2 ? closed.slice(0, -1) : closed;
+    // Walk back once per suffix. Only an odd run ends with a separator rather than an escaped value.
+    const separatorBefore = (end: number): boolean => {
+        let start = end;
+        while (start > 0 && query[start - 1] === '^') start--;
+        return (end - start) % 2 === 1;
+    };
+    const end = separatorBefore(query.length) ? query.length - 1 : query.length;
+    if (query.endsWith('EQ', end) && separatorBefore(end - 2)) return query.slice(0, end - 3);
+    return query.slice(0, end);
 }
 
 /** The query for the page after `sysId`, in sys_id order. */

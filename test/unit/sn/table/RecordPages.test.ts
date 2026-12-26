@@ -89,6 +89,9 @@ describe('pageOf, inStableOrder, pagesBySysId', () => {
         expect(queryAfter('short_description=a^^EQ', 'a'.repeat(32))).toBe(`short_description=a^^EQ${next}`);
         expect(inStableOrder('short_description=a^^')).toBe('short_description=a^^^ORDERBYsys_id');
         expect(inStableOrder('active=true^EQ')).toBe('active=true^ORDERBYsys_id');
+        const escaped = `name=${'^'.repeat(100000)}`;
+        expect(inStableOrder(`${escaped}^EQ^`)).toBe(`${escaped}^ORDERBYsys_id`);
+        expect(inStableOrder(`${escaped}x`)).toBe(`${escaped}x^ORDERBYsys_id`);
     });
 
     it('stops when the instance ignored the condition for the next page, where it would read the first one for ever', async () => {
