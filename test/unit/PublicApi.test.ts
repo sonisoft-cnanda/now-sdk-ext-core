@@ -99,6 +99,14 @@ function exportedNames(): string[] {
         expect(names).not.toContain('TableReader');
     });
 
+    it('exports the query field check, paging and record files, which the CLI and the MCP server import', () => {
+        const names = exportedNames();
+        for (const name of ['checkQueryFields', 'checkFields', 'queryFieldReader', 'queryFields', 'conditions', 'fieldList', 'nearestColumn']) expect(names).toContain(name);
+        for (const name of ['RecordPages', 'RecordPageError', 'RecordFile', 'RecordFileError', 'RECORD_FILE_FORMATS', 'recordFileFormat', 'checkRecordFile', 'exportRecords', 'pageOf', 'inStableOrder', 'pagesBySysId', 'queryAfter']) expect(names).toContain(name);
+        for (const name of ['TableMatch', 'TableSearchResult', 'BUSINESS_RULE_WHEN', 'ScriptMatch']) expect(names).toContain(name);
+        for (const name of ['hiddenRows', 'exactMatches', 'totalOf']) expect(names).not.toContain(name);
+    });
+
     it('exports the text renderer of a table profile', () => {
         const names = exportedNames();
         for (const name of ['TableProfileText', 'TableProfileWording', 'TableProfileTextOptions', 'TableProfileNext', 'PLAIN_WORDING', 'TABLE_PROFILE_TEXT_BYTES']) expect(names).toContain(name);

@@ -186,6 +186,19 @@ describe('SyslogReader - Unit Tests', () => {
         });
     });
 
+    describe('the shape of a syslog response', () => {
+        it.each([['an object', { not: 'a list' }], ['a string', 'x']])('refuses a result that is %s: it used to be returned as records', async (_label, result) => {
+            jest.spyOn((syslogReader as any)._tableAPI, 'get').mockResolvedValue({ status: 200, bodyObject: { result } } as never);
+            await expect(syslogReader.querySyslog('level=2', 5)).rejects.toThrow('Failed to query syslog table. Status: 200');
+            await expect(syslogReader.querySyslogAppScope('level=2', 5)).rejects.toThrow('Failed to query syslog_app_scope table. Status: 200');
+        });
+
+        it('returns a list, and an empty list, as records', async () => {
+            jest.spyOn((syslogReader as any)._tableAPI, 'get').mockResolvedValue({ status: 200, bodyObject: { result: [] } } as never);
+            expect(await syslogReader.querySyslog('level=2', 5)).toEqual([]);
+        });
+    });
+
     // Note: Actual API call tests (querySyslog, startTailing, etc.) are in integration tests
     // These unit tests focus on logic, state management, and initialization
 });

@@ -60,7 +60,12 @@ export class AggregateQuery {
         const response = await this._executeStatsRequest<AggregateResponse>(options.table, queryParams);
 
         if (response && response.status === 200 && response.bodyObject?.result?.stats) {
-            const count = parseInt(response.bodyObject.result.stats.count || '0', 10);
+            // A missing or non-numeric count is not zero records: it used to be read as 0.
+            const raw: unknown = response.bodyObject.result.stats.count;
+            if ((typeof raw !== 'string' && typeof raw !== 'number') || !/^\d+$/.test(String(raw))) {
+                throw new Error(`Counting records in table '${options.table}' returned no count: HTTP 200 with stats.count ${raw === undefined ? 'missing' : typeof raw}.`);
+            }
+            const count = parseInt(String(raw), 10);
             this._logger.info(`Count result for ${options.table}: ${count}`);
             return count;
         }
@@ -115,9 +120,11 @@ export class AggregateQuery {
         const response = await this._executeStatsRequest<GroupedAggregateResponse>(options.table, queryParams);
 
         if (response && response.status === 200 && response.bodyObject?.result) {
-            const groups = Array.isArray(response.bodyObject.result)
-                ? response.bodyObject.result
-                : [];
+            // A result that is not a list is not "no groups": it used to be read as an empty list.
+            if (!Array.isArray(response.bodyObject.result)) {
+                throw new Error(`Grouping records in table '${options.table}' returned no list of groups: HTTP 200 with result ${typeof response.bodyObject.result}.`);
+            }
+            const groups = response.bodyObject.result;
             this._logger.info(`Grouped aggregate complete for ${options.table}: ${groups.length} groups`);
             return { groups };
         }

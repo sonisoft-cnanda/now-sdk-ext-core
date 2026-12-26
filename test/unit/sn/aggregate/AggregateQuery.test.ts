@@ -118,13 +118,14 @@ describe('AggregateQuery - Unit Tests', () => {
             expect(callArgs.query.sysparm_query).toBe('active=true^priority=1');
         });
 
-        it('should return 0 when count is missing', async () => {
-            mockRequestHandler.get.mockResolvedValue(
-                createMockResponse({ result: { stats: {} } })
-            );
-
-            const count = await aggregateQuery.count({ table: 'incident' });
-            expect(count).toBe(0);
+        it('fails when the count is missing or not a number: that is not zero records', async () => {
+            // It used to return 0, which reads as "nothing matches".
+            mockRequestHandler.get.mockResolvedValue(createMockResponse({ result: { stats: {} } }));
+            await expect(aggregateQuery.count({ table: 'incident' })).rejects.toThrow("Counting records in table 'incident' returned no count: HTTP 200 with stats.count missing.");
+            mockRequestHandler.get.mockResolvedValue(createMockResponse({ result: { stats: { count: 'many' } } }));
+            await expect(aggregateQuery.count({ table: 'incident' })).rejects.toThrow('returned no count');
+            mockRequestHandler.get.mockResolvedValue(createMockResponse({ result: { stats: { count: '0' } } }));
+            expect(await aggregateQuery.count({ table: 'incident' })).toBe(0);
         });
 
         it('should throw on empty table name', async () => {
@@ -197,6 +198,12 @@ describe('AggregateQuery - Unit Tests', () => {
     });
 
     describe('groupBy', () => {
+        it('fails when the grouped result is not a list: that is not "no groups"', async () => {
+            mockRequestHandler.get.mockResolvedValue(createMockResponse({ result: { stats: { count: '3' } } }));
+            await expect(aggregateQuery.groupBy({ table: 'incident', count: true, groupBy: ['priority'] }))
+                .rejects.toThrow("Grouping records in table 'incident' returned no list of groups: HTTP 200 with result object.");
+        });
+
         it('should return grouped results', async () => {
             const mockGroups = [
                 {
