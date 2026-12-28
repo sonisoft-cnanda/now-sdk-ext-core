@@ -216,8 +216,56 @@ describe('WorkingSetManager', () => {
         beforeEach(() => {
             db.sys_update_xml.push({ sys_id: XML, name: 'sys_ui_section_x', update_set: SET, application: APP });
         });
-        it('completes a clean set and reads the state back', async () => {
+        it('completes a clean set without touching or reading its existing description', async () => {
+            db.sys_update_set[0].description = 'Keep this';
             await expect(manager.completeUpdateSet(SET, { expectedCaptures: 1 })).resolves.toMatchObject({ sysId: SET, state: 'complete' });
+            expect(req.put.mock.calls[0][0].json).toStrictEqual({ state: 'complete' });
+            expect(db.sys_update_set[0].description).toBe('Keep this');
+            expect(req.get.mock.calls.some(([r]) => r.query.sysparm_fields.includes('description'))).toBe(false);
+        });
+        it.each(['', ' \n\t '])('refuses blank description %j before any requests', async description => {
+            await expect(manager.completeUpdateSet(SET, { expectedCaptures: 1, description })).rejects.toMatchObject({ code: 'invalid_input' });
+            expect(req.get).not.toHaveBeenCalled();
+            expect(req.put).not.toHaveBeenCalled();
+        });
+        it('writes the exact description with the state and verifies it without returning it', async () => {
+            const description = '  Scope change\nSecond line.  ';
+            const result = await manager.completeUpdateSet(SET, { expectedCaptures: 1, description });
+            expect(req.put).toHaveBeenCalledTimes(1);
+            expect(req.put.mock.calls[0][0]).toMatchObject({ sensitive: true, json: { state: 'complete', description } });
+            expect(req.get).toHaveBeenCalledWith(expect.objectContaining({ sensitive: true, query: expect.objectContaining({ sysparm_fields: 'sys_id,description' }) }));
+            expect(result.state).toBe('complete');
+            expect(result).not.toHaveProperty('description');
+        });
+        it('preserves a policy refusal on the description read after completion', async () => {
+            const refusal = policyRefusal({ allowed: false, verbs: ['read'], decidingLayer: 'test' } as any);
+            const get = req.get.getMockImplementation()!;
+            req.get.mockImplementation(async (r: any) => {
+                if (r.query.sysparm_fields.includes('description')) throw refusal;
+                return get(r);
+            });
+            await expect(manager.completeUpdateSet(SET, { expectedCaptures: 1, description: 'Change' })).rejects.toBe(refusal);
+            expect(req.put).toHaveBeenCalledTimes(1);
+        });
+        it.each(['dropped', 'trimmed', 'hidden', 'failed'])('reports completion without exposing a %s description', async mode => {
+            const description = '  private note  ';
+            const get = req.get.getMockImplementation()!;
+            req.get.mockImplementation(async (r: any) => {
+                const response = await get(r);
+                if (r.query.sysparm_fields.includes('description')) {
+                    const row = response.bodyObject.result[0];
+                    if (mode === 'failed') throw new Error(description);
+                    if (mode === 'hidden') delete row.description;
+                    else row.description = mode === 'trimmed' ? description.trim() : 'old note';
+                }
+                return response;
+            });
+            const error = await manager.completeUpdateSet(SET, { expectedCaptures: 1, description }).catch(e => e);
+            expect(error).toBeInstanceOf(WorkingSetError);
+            expect(error.code).toBe('description_not_verified');
+            expect(error.detail).toEqual({ updateSet: SET, state: 'complete' });
+            expect(error.message + JSON.stringify(error)).not.toMatch(/private note|old note/);
+            expect(req.put).toHaveBeenCalledTimes(1);
         });
         it('reports a completion the scope fence refused with its status', async () => {
             req.put.mockRejectedValueOnce(new Error('Error during request. Status: 403 Body: {}'));

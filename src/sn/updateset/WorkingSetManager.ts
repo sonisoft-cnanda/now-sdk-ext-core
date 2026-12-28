@@ -161,6 +161,8 @@ export class WorkingSetManager {
      */
     public async completeUpdateSet(sysId: string, options: CompleteUpdateSetOptions): Promise<UpdateSetSummary> {
         if (!Number.isSafeInteger(options?.expectedCaptures) || options.expectedCaptures < 0) throw new WorkingSetError('invalid_input');
+        const { description } = options;
+        if (description !== undefined && (typeof description !== 'string' || !description.trim())) throw new WorkingSetError('invalid_input');
         const set = await this.getUpdateSet(sysId);
         if (set.state !== 'in progress') throw new WorkingSetError('update_set_closed', { updateSet: set.sysId, state: set.state });
         if (set.isDefault) throw new WorkingSetError('default_update_set', { updateSet: set.sysId });
@@ -175,13 +177,27 @@ export class WorkingSetManager {
         // Another user's current set, or the set remembered for the application, both still capture into it.
         const users = await this._reader.rows('sys_user_preference', `name=sys_update_set^ORnameSTARTSWITHupdateSetForScope^value=${sysId}`, 'sys_id,user,name,value');
         if (users.some(row => row.user !== user)) throw new WorkingSetError('update_set_in_use', { updateSet: sysId });
-        const status = await this.writeInScope(`sys_update_set/${sysId}`, set.application, { state: 'complete' });
+        const status = await this.writeInScope(`sys_update_set/${sysId}`, set.application,
+            description === undefined ? { state: 'complete' } : { state: 'complete', description });
         const completed = await this.getUpdateSet(sysId);
         if (completed.state !== 'complete') throw new WorkingSetError('complete_not_applied', { updateSet: sysId, state: completed.state, status });
         // A capture that arrived between the checks and the state change is in the completed set: say so.
         const final = await this._reader.rows('sys_update_xml', `update_set=${sysId}`, 'sys_id,update_set');
         if (final.length !== rows.length || final.some(row => !rows.some(checked => checked.sys_id === row.sys_id))) {
             throw new WorkingSetError('capture_count_mismatch', { updateSet: sysId, state: completed.state, expected: rows.length, actual: final.length });
+        }
+        if (description !== undefined) {
+            // Read separately: a hidden field invalidates the entire MetadataReader row, not the proven state.
+            let stored: MetadataRow | undefined;
+            try {
+                stored = await this._reader.exact('sys_update_set', sysId, 'description');
+            } catch (error) {
+                if (isPolicyRefusal(error)) throw error;
+                // Do not propagate a response that could contain the description.
+            }
+            if (stored?.description !== description) {
+                throw new WorkingSetError('description_not_verified', { updateSet: sysId, state: completed.state });
+            }
         }
         return completed;
     }

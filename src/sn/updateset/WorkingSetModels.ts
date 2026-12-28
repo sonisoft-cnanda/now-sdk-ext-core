@@ -54,6 +54,8 @@ export interface MoveCaptureResult {
 export interface CompleteUpdateSetOptions {
     /** The number of captures the caller expects in the set. Completion is refused on any other count. */
     expectedCaptures: number;
+    /** Nonblank text to set and verify exactly on completion. Omit to leave the description alone. */
+    description?: string;
 }
 
 export interface RecaptureOptions {
@@ -77,7 +79,7 @@ export type WorkingSetErrorCode = 'invalid_input' | 'evidence_unavailable' | 'up
     'application_not_found' | 'create_not_applied' | 'application_not_applied' | 'update_set_closed' | 'default_update_set' |
     'working_set_not_applied' | 'no_single_default' | 'capture_not_in_source' | 'scope_mismatch' | 'duplicate_capture' |
     'newer_capture_exists' | 'move_not_applied' | 'capture_count_mismatch' | 'mixed_scope_capture' | 'update_set_in_use' |
-    'complete_not_applied' | 'script_result_unavailable' | 'working_set_mismatch' | 'record_not_found' | 'record_not_captured' |
+    'complete_not_applied' | 'description_not_verified' | 'script_result_unavailable' | 'working_set_mismatch' | 'record_not_found' | 'record_not_captured' |
     'capture_not_written' | 'capture_mismatch';
 
 /** Identifiers and counts that explain a refusal; never names, descriptions or payloads. */
