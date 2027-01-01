@@ -59,6 +59,13 @@ function exportedNames(): string[] {
 }
 
 (hasBuild ? describe : describe.skip)('public API surface (dist/index.d.ts)', () => {
+    it('exports SLA diagnostics and evidence contracts', () => {
+        expect(exportedNames()).toEqual(expect.arrayContaining([
+            'SlaDiagnostics', 'SlaWhyResult', 'SlaWhyDefinition', 'SlaDefinitionSummary', 'SlaDefinitionDetail',
+            'SlaAttachment', 'TaskSlaRow', 'SlaReason', 'SlaNextCheck', 'SlaVerdictCode', 'SlaTaskRef', 'SlaConditionName',
+        ]));
+    });
+
     it('exports metadata contracts but keeps the shared form seam internal', () => {
         const names = exportedNames();
         for (const name of ['MetadataFormWriter', 'MetadataScopeRef', 'MetadataWriteOptions', 'MetadataDeleteOptions',
