@@ -38,6 +38,23 @@ beforeEach(() => {
 });
 
 describe('EffectiveSchema', () => {
+    it('keeps legacy activity defaults and override projection separate from future evidence', async () => {
+        // Missing activity is historically displayed as active, not proof of an explicit flag.
+        const parent = column('task', 'assignment_group', { internal_type: 'reference', reference: 'sys_user_group' });
+        delete parent.active;
+        fake.rows.sys_dictionary = [column('incident', 'assignment_group', { active: 'false' }), parent];
+        fake.rows.sys_dictionary_override = [{ sys_id: id(next++), name: 'incident', element: 'assignment_group',
+            mandatory_override: 'true', mandatory: 'true' }];
+        const schema = await read();
+        expect(Object.keys(schema).sort()).toEqual(['ancestors', 'columns', 'counts', 'status', 'table', 'warnings']);
+        expect(schema.columns).toStrictEqual([{
+            name: 'assignment_group', label: 'assignment_group', type: 'reference', maxLength: 40,
+            mandatory: true, readOnly: false, active: true, reference: 'sys_user_group',
+            definedOn: 'task', inherited: true, overriddenOn: 'incident', system: false
+        }]);
+        expect(fake.callsTo('sys_dictionary')).toHaveLength(1);
+    });
+
     it('returns the columns a table inherits as well as its own, each with the table that defines it', async () => {
         const schema = await read();
         expect(schema.columns.map(entry => `${entry.definedOn}.${entry.name}`)).toEqual([
@@ -323,6 +340,14 @@ describe('EffectiveSchema', () => {
     it('rejects a language that is not a language code', async () => {
         await expect(read('incident', { language: 'en^ORnameISNOTEMPTY' })).rejects.toThrow(/not a language code/);
         expect(fake.calls).toHaveLength(0);
+    });
+
+    it('selects the nearest active definition and ignores inactive origins', async () => {
+        fake.rows.sys_dictionary = [column('incident', 'group', { active: 'false' }), column('task', 'group'),
+            column('incident', 'local'), column('task', 'local', { active: 'false' })];
+        const { columns } = await read();
+        expect(named(columns, 'group')).toMatchObject({ definedOn: 'task', inherited: true, active: true });
+        expect(named(columns, 'local')).toMatchObject({ definedOn: 'incident', inherited: false });
     });
 
     it('leaves out a column whose dictionary entry is inactive, as the platform does, unless asked', async () => {

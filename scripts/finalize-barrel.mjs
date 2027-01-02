@@ -34,10 +34,13 @@ const barrelPath = resolve(root, 'src/index.ts');
 
 /** Modules ctix exports that must NOT be public. */
 const DROP = ['./auth/NativeCredentials.js', './auth/SessionImpersonation.js', './comm/http/SessionManager.js', './policy/internal/Classify.js',
-    './comm/http/internal/FormTransportModels.js',
+    './sn/internal/ReadCoverage.js', './sn/schema/internal/ProjectDiagnostics.js',
+    './sn/behavior/internal/FieldSuggestions.js', './sn/behavior/internal/KeyDiagnostics.js',
+    './comm/http/internal/FormTransportModels.js', './sn/importset/internal/PrepareBatch.js',
     './sn/metadata/internal/MetadataReader.js', './sn/metadata/internal/MetadataPreferences.js',
     './sn/metadata/internal/MetadataUpdateNames.js', './sn/metadata/internal/MetadataScope.js',
     './sn/metadata/internal/SlushbucketPage.js', './sn/metadata/internal/MetadataTables.js',
+    './sn/table/internal/DiagnosticScope.js', './sn/table/internal/FieldSelection.js', './sn/table/internal/FieldProvenance.js',
     './sn/metadata/internal/MetadataFormActions.js', './sn/metadata/internal/AccessControlWriters.js',
     './sn/flow/ProcessFlowResult.js', './util/GraphQLDocument.js', './sn/script/internal/MarkerScriptRunner.js', './sn/rollback/internal/RollbackWorkerClient.js', './sn/internal/TableReader.js', './sn/internal/CicdClient.js', './sn/internal/CountRunner.js', './sn/internal/TableHierarchy.js', './util/TimeWindow.js', './util/ScriptOutput.js', './sn/table/internal/TableReader.js', './sn/table/internal/RequestGate.js', './sn/internal/ListTotal.js', './sn/internal/ExactMatches.js'];
 

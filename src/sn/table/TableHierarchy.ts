@@ -56,13 +56,13 @@ export class TableHierarchy {
             if (parentHidden(row)) {
                 throw new TableReadError({
                     code: 'permission_denied', sourceTable: 'sys_db_object',
-                    message: `The instance did not return which table ${name} extends (sys_db_object.super_class); an access control may hide it. What ${table} inherits is not known.`
+                    message: `The instance did not return which table ${depth === 0 ? table : 'an ancestor'} extends (sys_db_object.super_class); an access control may hide it. What ${table} inherits is not known.`
                 });
             }
             const parent = text(row.super_class);
             if (!parent) return chain;
             if (!SYS_ID.test(parent)) {
-                throw new TableReadError({ code: 'malformed_response', sourceTable: 'sys_db_object', message: `Invalid parent reference on ${name}.` });
+                throw new TableReadError({ code: 'malformed_response', sourceTable: 'sys_db_object', message: `Invalid parent reference in the hierarchy of ${table}.` });
             }
             query = `sys_id=${parent}`;
         }

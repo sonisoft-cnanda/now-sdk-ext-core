@@ -117,6 +117,13 @@ describe('checkFields', () => {
             table: 'sys_ui_policy', unknown: [{ name: 'condition', suggestions: ['conditions'] }], displayConditions: ['conditions'] });
         expect((await behavior.checkFields('sys_ui_policy', { conditions: 'active=true^EQ' })).displayConditions).toEqual([]);
     });
+    it('does not accept an inactive typo or let an inactive row replace an active condition', async () => {
+        tables.sys_dictionary = [column('sys_id'), column('conditions', 'conditions'), { ...column('conditions'), active: 'false' },
+            { ...column('conditons'), active: '0' }];
+        const result = await behavior.checkFields('sys_ui_policy', { conditons: 'x', conditions: 'Active = true' });
+        expect(result.unknown).toEqual([{ name: 'conditons', suggestions: ['conditions'] }]);
+        expect(result.displayConditions).toEqual(['conditions']);
+    });
     it('says nothing on an incomplete dictionary', async () => {
         tables['sys_dictionary'] = [column('conditions')];
         await expect(behavior.checkFields('sys_ui_policy', { x: 1 })).rejects.toThrow(/cannot be read completely/);

@@ -1,6 +1,7 @@
 import { ServiceNowInstance } from '../ServiceNowInstance';
 import { flag, Row, TABLE_NAME, hiddenRows, TableReader, text } from './internal/TableReader';
 import { TableHierarchy } from './TableHierarchy';
+import { applicableOverrides, overrideFlags, selectDefinitions } from './internal/FieldSelection';
 import type { ColumnChoice, ColumnDefault, EffectiveColumn, EffectiveSchemaOptions, EffectiveSchemaResult, TableRef, TableWarning } from './TableModels';
 
 const LANGUAGE = /^[a-z]{2,3}(_[a-zA-Z]{2,4})?$/;
@@ -58,18 +59,7 @@ export class EffectiveSchema {
 
         warnings.push(...hiddenRows(dictionary, 'sys_dictionary', `columns of ${table}`));
 
-        // The nearest definition of a column is the one that applies.
-        const definitions = new Map<string, Row>();
-        // The table that brings the column in is the furthest one that has it. The CMDB repeats the entry of an
-        // inherited column on every class below: cmdb_ci_server has one of its own for each of its 112 columns, and
-        // taking the nearest called all of them defined there and none inherited.
-        const origins = new Map<string, string>();
-        for (const row of dictionary.rows) {
-            const name = text(row.element);
-            const current = definitions.get(name);
-            if (depth(row.name) > depth(origins.get(name) ?? '')) origins.set(name, text(row.name));
-            if (depth(row.name) >= 0 && (!current || depth(row.name) < depth(current.name))) definitions.set(name, row);
-        }
+        const { definitions, origins } = selectDefinitions(dictionary.rows, depth, options.includeInactive);
 
         const [overrides, labels, choices] = await Promise.all([
             this._optional('sys_dictionary_override', `nameIN${names.join(',')}`, OVERRIDE_FIELDS, 5000, warnings),
@@ -101,21 +91,17 @@ export class EffectiveSchema {
 
         const columns: EffectiveColumn[] = [];
         for (const [name, row] of definitions) {
-            const definedOn = origins.get(name) ?? text(row.name);
+            const definedOn = text(origins.get(name)?.name ?? row.name);
             // Decided after the whole chain is read: an entry on the table itself does not make a column its own.
             if (options.ownOnly && definedOn !== names[0]) continue;
-            // Overrides apply from the table asked about up to, but not including, the table that defines the column,
-            // and not past the entry that applies: one nearer than an override has replaced it.
-            const applicable = overrides.filter(entry => text(entry.element) === name && depth(entry.name) >= 0
-                && depth(entry.name) < depth(definedOn) && depth(entry.name) <= depth(row.name))
-                .sort((a, b) => depth(a.name) - depth(b.name));
-            const setting = (flagNames: string[], field: string, base: boolean): { value: boolean; from?: string } => {
-                const entry = applicable.find(candidate => on(candidate, ...flagNames));
+            const applicable = applicableOverrides(overrides, name, definedOn, row, depth);
+            const setting = (field: string, base: boolean): { value: boolean; from?: string } => {
+                const entry = applicable.find(candidate => on(candidate, ...overrideFlags(field)));
                 return entry ? { value: flag(entry[field]) === true, from: text(entry.name) } : { value: base };
             };
-            const mandatory = setting(['mandatory_override', 'override_mandatory'], 'mandatory', flag(row.mandatory) === true);
-            const readOnly = setting(['read_only_override', 'override_read_only'], 'read_only', flag(row.read_only) === true);
-            const defaultOverride = applicable.find(candidate => on(candidate, 'default_value_override', 'override_default_value'));
+            const mandatory = setting('mandatory', flag(row.mandatory) === true);
+            const readOnly = setting('read_only', flag(row.read_only) === true);
+            const defaultOverride = applicable.find(candidate => on(candidate, ...overrideFlags('default_value')));
             const fallback = this._default(row, text(row.name), 'dictionary');
             // An override with an empty value clears the inherited default.
             const fromOverride = defaultOverride ? this._default(defaultOverride, text(defaultOverride.name), 'override') : undefined;
@@ -131,9 +117,6 @@ export class EffectiveSchema {
                 : lender ? nearest(choices, lender.field, lender.table) : nearest(choices, name))
                 .filter(choice => text(choice.value) !== 'NULL_OVERRIDE');
             const maxLength = Number.parseInt(text(row.max_length), 10);
-            // An inactive dictionary entry is not a column the platform offers. Checked against the platform's own
-            // metadata API on a real instance, which leaves out exactly these.
-            if (flag(row.active) === false && !options.includeInactive) continue;
             const column: EffectiveColumn = {
                 name,
                 label: text(label?.label) || text(row.column_label) || name,
