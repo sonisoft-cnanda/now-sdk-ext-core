@@ -1,3 +1,4 @@
+import { suggestionTiers } from './internal/FieldSuggestions';
 import { tableHierarchy } from "../internal/TableHierarchy";
 import { SYS_ID, TABLE_NAME, TableReader } from "../internal/TableReader";
 import type { ServiceNowInstance } from "../ServiceNowInstance";
@@ -107,8 +108,11 @@ export class FieldBehavior {
         if (!TABLE_NAME.test(table ?? "")) throw new Error("table must be a table name");
         const tables = await tableHierarchy(this._reader, table), columns = new Map<string, string>();
         for (let offset = 0; ;) {
-            const rows = await this._reader.rows("sys_dictionary", `nameIN${tables.join(",")}^elementISNOTEMPTY^ORDERBYsys_id`, "sys_id,element,internal_type", { limit: 1000, offset });
-            rows.forEach(row => columns.set(row["element"], row["internal_type"] ?? ""));
+            const rows = await this._reader.rows("sys_dictionary", `nameIN${tables.join(",")}^elementISNOTEMPTY^ORDERBYsys_id`, "sys_id,element,internal_type,active", { limit: 1000, offset });
+            for (const row of rows) {
+                if (row.active === 'false' || row.active === '0') continue;
+                columns.set(row.element, row.internal_type ?? '');
+            }
             offset += rows.length;
             if (rows.length < 1000) break;
         }
@@ -191,6 +195,5 @@ function stateOf(effects: FieldEffect[], property: Property, form: boolean): "ye
 }
 
 function suggestionsFor(name: string, columns: string[]): string[] {
-    const wanted = name.toLowerCase();
-    return columns.filter(column => column.includes(wanted) || wanted.includes(column)).concat(columns.filter(column => column.slice(0, 3) === wanted.slice(0, 3))).filter((column, index, all) => all.indexOf(column) === index).slice(0, 3);
+    return suggestionTiers(name, columns).flat().slice(0, 3);
 }

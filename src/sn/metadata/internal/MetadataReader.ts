@@ -12,6 +12,14 @@ export class MetadataReader {
      * roles nobody and maint) instead of returning ''. They read as ''.
      */
     public async rows(table: string, query: string, fields: string, optional: readonly string[] = []): Promise<MetadataRow[]> {
+        return this.read(table, query, fields, optional);
+    }
+    /** A bounded first page, not a completeness claim. Refuse unexpectedly short pages. */
+    public async prefix(table: string, query: string, fields: string, limit: number): Promise<MetadataRow[]> {
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new MetadataScopeError('evidence_unavailable');
+        return this.read(table, query, fields, [], limit);
+    }
+    private async read(table: string, query: string, fields: string, optional: readonly string[], limit?: number): Promise<MetadataRow[]> {
         // Only a dot-walked field the query asks for may be optional: a direct field stays required.
         if (optional.some(field => !field.includes('.') || !fields.split(',').includes(field))) throw new MetadataScopeError('evidence_unavailable');
         const result: MetadataRow[] = [];
@@ -22,7 +30,7 @@ export class MetadataReader {
                 headers: { Accept: 'application/json' }, body: null, requires: READ_ONLY, sensitive: true,
                 query: { sysparm_query: `${query}^ORDERBYsys_id`, sysparm_fields: fields,
                     sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true', sysparm_no_count: 'false',
-                    sysparm_limit: '200', sysparm_offset: String(page * 200),
+                    sysparm_limit: String(limit ?? 200), sysparm_offset: String(page * 200),
                     // Paging is by offset and X-Total-Count. Without this, a long query (an IN list of sys_ids)
                     // whose result needs a second page is refused: 400 "Pagination not supported".
                     sysparm_suppress_pagination_header: 'true' } });
@@ -30,7 +38,8 @@ export class MetadataReader {
             if (response.status !== 200 || !Array.isArray(rows) || rows.length > 200) throw new MetadataScopeError('evidence_unavailable');
             const countHeader = (response.headers as Record<string, string>)?.['x-total-count'];
             const count = Number(countHeader);
-            if (countHeader === undefined || !Number.isSafeInteger(count) || count < 0 || count > 20000 ||
+            if (countHeader === undefined || !Number.isSafeInteger(count) || count < 0 || (limit === undefined ? count > 20000 :
+                    !/^\d+$/.test(countHeader) || rows.length !== Math.min(count, limit)) ||
                 (expectedCount !== undefined && expectedCount !== count)) throw new MetadataScopeError('evidence_unavailable');
             expectedCount = count;
             for (const value of rows as unknown[]) {
@@ -41,6 +50,7 @@ export class MetadataReader {
                     fields.split(',').some(field => typeof row[field] !== 'string')) throw new MetadataScopeError('evidence_unavailable');
                 ids.add(row.sys_id); result.push(row as MetadataRow);
             }
+            if (limit !== undefined) return result;
             if (result.length > expectedCount) throw new MetadataScopeError('evidence_unavailable');
             if (rows.length < 200) {
                 if (result.length !== expectedCount) throw new MetadataScopeError('evidence_unavailable');

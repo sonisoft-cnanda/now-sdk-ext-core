@@ -188,6 +188,14 @@ const FLOOR: readonly FloorRule[] = [
         // The endpoint also answers at its versioned address, /api/sn_cicd/v1/testsuite/run.
         matches: (p) => pathMatches(/\/api\/+sn_cicd\/+(?:v\d+\/+)?testsuite\/+run(?![\w-])/i)(p),
     },
+    // Import submissions can immediately execute active transform scripts. A caller's
+    // read declaration must not lower either permission. Status GETs stay readable.
+    {
+        why: "import set load",
+        verbs: ["write", "execute"],
+        methods: NOT_GET,
+        matches: (p) => pathMatches(/\/api\/+now\/+(?:v\d+\/+)?import\/+[a-z_][a-z0-9_]*(?:\/|$)/i)(p),
+    },
     {
         why: "flow designer debug run",
         verbs: ["execute"],

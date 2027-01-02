@@ -59,6 +59,19 @@ function exportedNames(): string[] {
 }
 
 (hasBuild ? describe : describe.skip)('public API surface (dist/index.d.ts)', () => {
+    it.each(['diagnostic-consumer.mts', 'schema-diagnostics.mts'])('compiles %s against the built SDK in strict mode', (file) => {
+        const fixture = path.join(here, 'fixtures', file);
+        const program = ts.createProgram([fixture], {
+            module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022,
+            noEmit: true, strict: true, skipLibCheck: true, types: []
+        });
+        expect(ts.getPreEmitDiagnostics(program).map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([]);
+    });
+
+    it('exports the import set preflight and map reference', () => {
+        expect(exportedNames()).toEqual(expect.arrayContaining(['ImportSetManager', 'TransformMapRef', 'ImportMapsResult', 'ImportRunsResult', 'ImportSetRef', 'ImportSetRowRecord']));
+    });
+
     it('exports metadata contracts but keeps the shared form seam internal', () => {
         const names = exportedNames();
         for (const name of ['MetadataFormWriter', 'MetadataScopeRef', 'MetadataWriteOptions', 'MetadataDeleteOptions',
@@ -99,10 +112,17 @@ function exportedNames(): string[] {
         expect(names).not.toContain('TableReader');
     });
 
+    it('exports schema diagnostics and their contracts but keeps the readers and helpers internal', () => {
+        const names = exportedNames();
+        for (const name of ['SchemaDiagnostics', 'ColumnDiagnostic', 'KeysDiagnostic', 'SchemaEvidence']) expect(names).toContain(name);
+        for (const name of ['explainColumn', 'inspectKeys', 'identifier', 'stored', 'storedFlag', 'verifiedHierarchy',
+            'suggestionTiers', 'observeCell', 'ReadCoverage']) expect(names).not.toContain(name);
+    });
+
     it('exports the query field check, paging and record files, which the CLI and the MCP server import', () => {
         const names = exportedNames();
         for (const name of ['checkQueryFields', 'checkFields', 'queryFieldReader', 'queryFields', 'conditions', 'fieldList', 'nearestColumn']) expect(names).toContain(name);
-        for (const name of ['RecordPages', 'RecordPageError', 'RecordFile', 'RecordFileError', 'RECORD_FILE_FORMATS', 'recordFileFormat', 'checkRecordFile', 'exportRecords', 'pageOf', 'inStableOrder', 'pagesBySysId', 'queryAfter']) expect(names).toContain(name);
+        for (const name of ['RecordPages', 'RecordPageError', 'RecordFile', 'RecordFileError', 'RECORD_FILE_FORMATS', 'recordFileFormat', 'checkRecordFile', 'exportRecords', 'pageOf', 'recordWindowCoverage', 'RecordWindowCoverage', 'RecordTraversal', 'inStableOrder', 'pagesBySysId', 'queryAfter']) expect(names).toContain(name);
         for (const name of ['TableMatch', 'TableSearchResult', 'BUSINESS_RULE_WHEN', 'ScriptMatch']) expect(names).toContain(name);
         for (const name of ['hiddenRows', 'exactMatches', 'totalOf']) expect(names).not.toContain(name);
     });

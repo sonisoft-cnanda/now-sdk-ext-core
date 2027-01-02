@@ -1,4 +1,7 @@
+import { SessionAuthError } from '../../../auth/SessionAuthError';
+import { StaleInstanceError } from '../../../exception/StaleInstanceError';
 import { totalOf } from '../../internal/ListTotal';
+import { InventoryObservation, type ReadCoverage } from '../../internal/ReadCoverage';
 import { TableAPIRequest } from '../../../comm/http/TableAPIRequest';
 import { gatedRead, REQUEST_GATE } from './RequestGate';
 import { isPolicyRefusal } from '../../../policy/PolicyRefusal';
@@ -130,6 +133,37 @@ export class TableReader {
     }
 
     /**
+     * Internal diagnostic scan. Unlike readAll, a short uncounted page cannot prove absence.
+     * Do not reuse a cached prefix after a failed attempt. _fetch retains the request gate and
+     * error semantics; a failed scan rejects rather than returning an empty inventory.
+     */
+    public async observeInventory(table: string, query: string, fields: string[], options: { pageSize?: number; max?: number } = {}):
+        Promise<{ rows: Row[]; report: ReadCoverage; ref: (row: Row) => string | undefined }> {
+        const pageSize = options.pageSize ?? 500;
+        const max = options.max ?? 20000;
+        if (![pageSize, max].every(n => Number.isSafeInteger(n) && n > 0 && n <= 20000)) throw new RangeError('Invalid inventory bounds');
+        const selected = [...new Set(['sys_id', ...fields])];
+        const ordered = `${query}${query ? '^' : ''}ORDERBYsys_id`;
+        const observation = new InventoryObservation(selected);
+        const rows: Row[] = [];
+        // An inconsistent scan cannot supply candidates, even from a seemingly valid prefix.
+        const finish = (stop: ReadCoverage['stop']) => ({
+            rows: stop === 'inconsistent' ? [] : rows, report: observation.finish(stop),
+            ref: stop === 'inconsistent' ? () => undefined : observation.ref
+        });
+        for (let offset = 0, page = 0; offset < max && page < 40; offset += pageSize, page++) {
+            const size = Math.min(pageSize, max - offset);
+            const window = await this._fetch(table, ordered, selected, size, offset, true, true);
+            if (!observation.page(offset, size, window.rows, window.total)) return finish('inconsistent');
+            rows.push(...window.rows);
+            if (window.total === undefined) {
+                if (window.rows.length < size) return finish('short-page');
+            } else if (offset + size >= window.total) return finish('count');
+        }
+        return finish('limit');
+    }
+
+    /**
      * Read the column names of several tables ahead, in a few requests: one or two for where each table sits,
      * one for the dictionary of all of them. `inventory` then answers from memory.
      *
@@ -212,17 +246,18 @@ export class TableReader {
         if (isPolicyRefusal(error)) throw error;
         const clean = stripSecretsFromError(error);
         if (isTableReadError(clean)) return clean.warning;
-        if (clean instanceof Error && FATAL.test(clean.message)) throw clean;
+        if (clean instanceof SessionAuthError || clean instanceof StaleInstanceError || (clean instanceof Error && FATAL.test(clean.message))) throw clean;
         return { code: 'request_failed', message: `Read failed${sourceTable ? ` for ${sourceTable}` : ''}. Check the connection and access to that table.`, sourceTable };
     }
 
-    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number, count: boolean): Promise<Window> {
+    // Hierarchy reads carry parent IDs; diagnostic inventories can include raw defaults and scripts.
+    private async _fetch(table: string, query: string, fields: string[], limit: number, offset: number, count: boolean, sensitive = table === 'sys_db_object'): Promise<Window> {
         // A few at a time, and a read the instance put off (202) is asked again: see RequestGate.
         const response = await gatedRead(this._instance, () => this._api.get<{ result: unknown }>(table, {
             sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: limit, sysparm_offset: offset,
             sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true',
             ...(count ? {} : { sysparm_no_count: 'true' })
-        }));
+        }, sensitive));
         if (response?.status === 401) throw new Error(`Authentication failed (401) while reading ${table}.`);
         if (response?.status !== 200) {
             const status = response?.status;

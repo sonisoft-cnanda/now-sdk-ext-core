@@ -293,6 +293,14 @@ describe("tier 1 — automated test suite runs", () => {
         expect(floorFor(r).reasons).toEqual(["automated test suite run"]);
     });
 
+    it("requires write and execute for import submissions but not status reads", () => {
+        for (const path of ["/api/now/import/u_people", "/api/now/v1/import/u_people/insertMultiple"]) {
+            expect(classify(req({ method: "POST", path, requires: READ_ONLY })).verbs.sort()).toEqual(["execute", "write"]);
+            expect(classify(req({ method: "GET", path })).verbs).toEqual([]);
+        }
+        expect(classify(req({ method: "POST", path: "/api/now/import_data/u_people" })).verbs).toEqual(["write"]);
+    });
+
     it("cannot be lowered by a caller that declares the run a read", () => {
         const r = req({ method: "POST", path: "/api/sn_cicd/testsuite/run", requires: READ_ONLY });
         expect(classify(r).verbs.sort()).toEqual(["execute", "write"]);

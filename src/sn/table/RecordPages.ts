@@ -43,6 +43,26 @@ export function pageOf(count: number, offset: number, limit: number, total?: num
     return page;
 }
 
+/** Count comparison for one offset window, not a statement about permissions or snapshot consistency. */
+export type RecordWindowCoverage =
+    | { state: 'unknown' }
+    | { state: 'matched' | 'partial'; expectedInWindow: number; returned: number; unreturned: number };
+
+/**
+ * Compare records with the reported total from the SAME offset request. Never use an accumulated count,
+ * a cursor from another query or an earlier total. A match does not establish completeness; changes
+ * between counting and reading can also cause gaps. Pagination remains the responsibility of pageOf.
+ */
+export function recordWindowCoverage({ count, offset, limit, total }: RecordPage): RecordWindowCoverage {
+    if (total === undefined || ![count, offset, limit, total].every(Number.isSafeInteger)
+        || count < 0 || offset < 0 || limit <= 0 || total < 0) return { state: 'unknown' };
+    // Subtract before bounding the window: offset + limit need not fit a safe integer.
+    const expectedInWindow = Math.min(limit, Math.max(0, total - offset));
+    if (count > expectedInWindow) return { state: 'unknown' };
+    const unreturned = expectedInWindow - count;
+    return { state: unreturned ? 'partial' : 'matched', expectedInWindow, returned: count, unreturned };
+}
+
 /** An encoded query with a sort order: ORDERBYsys_id is added when it has none, so that pages do not overlap. */
 export function inStableOrder(query: string): string {
     if (/(?:^|\^)ORDERBY/.test(query)) return query;
@@ -125,6 +145,23 @@ export interface ReadPagesOptions {
     onPage: (records: Array<Record<string, unknown>>) => void | Promise<void>;
     /** Stop after this many records, the last page cut to fit; more is then true. */
     maxRecords?: number;
+    /** Include count comparisons for this read only. Does not change pagination. */
+    includeTraversal?: boolean;
+}
+
+/** Count evidence, not a snapshot or a diagnosis of why rows were absent. */
+export interface RecordTraversal {
+    windowsRead: number;
+    /** Short windows, not missing records: cursor windows can overlap. */
+    windowsWithGaps: number;
+    /** True if any window was short, false if all matched, otherwise unknown. */
+    gapObserved: boolean | null;
+    /** First request's reported count, before subtracting the starting offset. */
+    initialTotal: number | null;
+    /** Rows given to onPage after deduplication and truncation. */
+    returned: number;
+    /** Returned minus the initial expectation from the starting offset; null if stopped or any comparison was unknown. */
+    differenceFromInitial: number | null;
 }
 
 /**
@@ -154,6 +191,8 @@ export interface ReadPagesResult {
     next?: NextPage;
     /** True when the order is ours (ORDERBYsys_id) and pages after the first are read by sys_id. */
     bySysId: boolean;
+    /** Present only when includeTraversal was requested. */
+    traversal?: RecordTraversal;
 }
 
 /** Reads the pages of a query through the Table API. */
@@ -185,7 +224,11 @@ export class RecordPages {
         const fields = options.fields?.filter(Boolean) ?? [];
         const addedSysId = fields.length > 0 && !fields.includes('sys_id');
         const seen = new Set<string>();
-        let offset = options.offset ?? 0;
+        const startOffset = options.offset ?? 0;
+        let offset = startOffset;
+        const includeTraversal = options.includeTraversal === true;
+        let windowsWithGaps = 0;
+        let unknownWindow = false;
         let after = options.afterSysId;
         let pages = 0;
         let read = 0;
@@ -195,7 +238,19 @@ export class RecordPages {
         let passed = 0;
         const finish = (more: boolean): ReadPagesResult => {
             const next: NextPage | undefined = !more ? undefined : after === undefined ? { offset } : { afterSysId: after, ...(offset ? { offset } : {}) };
-            return { ...(total === undefined ? {} : { total }), read, pages, repeated, more, ...(next ? { next } : {}), bySysId };
+            const result: ReadPagesResult = { ...(total === undefined ? {} : { total }), read, pages, repeated, more, ...(next ? { next } : {}), bySysId };
+            if (includeTraversal) {
+                const initialTotal = Number.isSafeInteger(total) && total >= 0 ? total : null;
+                result.traversal = {
+                    windowsRead: pages,
+                    windowsWithGaps,
+                    gapObserved: windowsWithGaps > 0 ? true : unknownWindow ? null : false,
+                    initialTotal,
+                    returned: read,
+                    differenceFromInitial: more || unknownWindow || initialTotal === null ? null : read - Math.max(0, initialTotal - startOffset)
+                };
+            }
+            return result;
         };
         for (;;) {
             const remaining = options.maxRecords === undefined ? Number.POSITIVE_INFINITY : options.maxRecords - read;
@@ -231,6 +286,12 @@ export class RecordPages {
                 throw new RecordPageError(`The instance did not apply the condition for the next page of ${options.table} (records after sys_id ${after}). Give the query an order of its own, such as ORDERBYsys_created_on, to page by offset.`);
             }
             const page = pageOf(rows.length, offset, options.pageSize, pageTotal);
+            if (includeTraversal) {
+                // Compare the raw response before dropping repeats or cutting to maxRecords.
+                const { state } = recordWindowCoverage(page);
+                if (state === 'partial') windowsWithGaps++;
+                if (state === 'unknown') unknownWindow = true;
+            }
             const given: Array<Record<string, unknown>> = [];
             // Rows of this window dealt with: all of them, unless maxRecords cuts the page.
             let taken = 0;

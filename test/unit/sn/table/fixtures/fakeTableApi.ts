@@ -6,7 +6,7 @@ export type Row = Record<string, unknown>;
 export const id = (value: number): string => value.toString(16).padStart(32, '0');
 
 /** A recorded Table API GET. */
-export interface Call { table: string; query: string; fields: string[]; limit: number; offset: number }
+export interface Call { table: string; query: string; fields: string[]; limit: number; offset: number; sensitive?: boolean }
 
 /** An in-memory instance: rows by table, failures by table, and every call made. */
 export interface FakeInstance {
@@ -62,12 +62,12 @@ function ordered(rows: Row[], query: string): Row[] {
  */
 export function fakeTableApi(rows: Record<string, Row[]> = {}): FakeInstance {
     const fake: FakeInstance = { rows, failures: {}, hidden: () => false, calls: [], callsTo: table => fake.calls.filter(call => call.table === table) };
-    jest.spyOn(TableAPIRequest.prototype, 'get').mockImplementation(async <T>(table: string, params: object): Promise<IHttpResponse<T>> => {
+    jest.spyOn(TableAPIRequest.prototype, 'get').mockImplementation(async <T>(table: string, params: object, sensitive?: boolean): Promise<IHttpResponse<T>> => {
         const query = params as { sysparm_query?: string; sysparm_fields?: string; sysparm_offset?: number; sysparm_limit?: number };
         const fields = (query.sysparm_fields ?? '').split(',').filter(Boolean);
         const limit = query.sysparm_limit ?? 10000;
         const offset = query.sysparm_offset ?? 0;
-        fake.calls.push({ table, query: query.sysparm_query ?? '', fields, limit, offset });
+        fake.calls.push({ table, query: query.sysparm_query ?? '', fields, limit, offset, sensitive });
         const failure = fake.failures[table];
         if (failure instanceof Error) throw failure;
         if (failure !== undefined) return { status: failure, bodyObject: {} } as IHttpResponse<T>;

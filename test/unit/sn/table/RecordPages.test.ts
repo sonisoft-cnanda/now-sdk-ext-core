@@ -124,6 +124,83 @@ describe('pageOf, inStableOrder, pagesBySysId', () => {
     });
 });
 
+describe('optional traversal evidence', () => {
+    const options = { includeTraversal: true, pageSize: 2 };
+
+    it('counts both short windows around one hidden record without changing the read', async () => {
+        rows = make(5);
+        hidden.add(id(10));
+        const plain = await readAll({ pageSize: 2 });
+        expect(plain.result).not.toHaveProperty('traversal');
+        const requests = get.mock.calls.slice();
+        get.mockClear();
+        const { given, result: { traversal, ...result } } = await readAll(options);
+        expect(get.mock.calls).toEqual(requests);
+        expect({ given, result }).toStrictEqual(plain);
+        expect(traversal).toStrictEqual({
+            windowsRead: 3, windowsWithGaps: 2, gapObserved: true, initialTotal: 5, returned: 4, differenceFromInitial: -1
+        });
+    });
+
+    it.each([4, 5, 6])('keeps a change to %i rows separate from per-request gaps', async size => {
+        rows = make(5);
+        onRead = () => { rows = make(size); };
+        const { result } = await readAll(options);
+        expect(result.traversal).toStrictEqual({
+            windowsRead: Math.ceil(size / 2), windowsWithGaps: 0, gapObserved: false,
+            initialTotal: 5, returned: size, differenceFromInitial: size - 5
+        });
+    });
+
+    it('uses the starting offset after a cursor, including empty-window fallback and offset reset', async () => {
+        rows = make(9);
+        hidden = new Set([id(30), id(40)]);
+        const { result } = await readAll({ ...options, afterSysId: id(10), offset: 1 });
+        expect(get.mock.calls.map(call => (call[1] as Record<string, unknown>).sysparm_offset)).toEqual([1, 3, 0]);
+        expect(result.traversal).toStrictEqual({
+            windowsRead: 3, windowsWithGaps: 1, gapObserved: true, initialTotal: 7, returned: 4, differenceFromInitial: -2
+        });
+    });
+
+    it('expects zero beyond the end', async () => {
+        const { result } = await readAll({ ...options, offset: 50 });
+        expect(result.traversal).toMatchObject({ gapObserved: false, returned: 0, differenceFromInitial: 0 });
+    });
+
+    it.each([undefined, 'invalid', '9007199254740992'])('does not infer coverage from an unusable count %s', async total => {
+        get.mockResolvedValue({ status: 200, headers: { 'x-total-count': total }, bodyObject: { result: make(1) } } as never);
+        const { result } = await readAll({ ...options, all: false });
+        expect(result.traversal).toStrictEqual({
+            windowsRead: 1, windowsWithGaps: 0, gapObserved: null, initialTotal: null, returned: 1, differenceFromInitial: null
+        });
+        if (total === undefined) await expect(readAll(options)).rejects.toThrow('requires X-Total-Count');
+    });
+
+    it.each([false, true])('an inconsistent final window cannot disprove earlier gaps (hidden: %s)', async hide => {
+        rows = make(4);
+        if (hide) hidden.add(id(0));
+        onRead = () => { if (get.mock.calls.length === 2) extra = -1; };
+        const { result } = await readAll(options);
+        expect(result.traversal).toMatchObject({
+            windowsRead: 2, windowsWithGaps: hide ? 1 : 0, gapObserved: hide ? true : null, differenceFromInitial: null
+        });
+    });
+
+    it.each([{ all: false }, { maxRecords: 2 }])('withholds the difference while more remain: %j', async stop => {
+        const { result } = await readAll({ ...options, ...stop });
+        expect(result.traversal).toMatchObject({ returned: 2, gapObserved: false, differenceFromInitial: null });
+    });
+
+    it('compares the full raw window even on a truncated terminal export', async () => {
+        rows = make(2);
+        const result = await exportRecords(instance, { ...options, table: 'incident', file: path.join(dir, 'cut.jsonl'), maxRecords: 1 });
+        expect(result).toMatchObject({ written: 1, more: true, next: { afterSysId: id(0) } });
+        expect(result.traversal).toStrictEqual({
+            windowsRead: 1, windowsWithGaps: 0, gapObserved: false, initialTotal: 2, returned: 1, differenceFromInitial: null
+        });
+    });
+});
+
 describe('RecordPages.read', () => {
     it('reads every page by sys_id until the total says nothing follows', async () => {
         const { given, result } = await readAll();
@@ -164,7 +241,8 @@ describe('RecordPages.read', () => {
             reads++;
             if (reads === 1) rows.unshift({ number: 'A000', short_description: 'meanwhile', sys_id: id(5) });
         };
-        const { given, result } = await readAll({ query: 'ORDERBYnumber' });
+        const { given, result } = await readAll({ query: 'ORDERBYnumber', includeTraversal: true });
+        expect(result.traversal).toMatchObject({ windowsWithGaps: 0, gapObserved: false, returned: 45, differenceFromInitial: 0 });
         expect(get.mock.calls.map(call => (call[1] as Record<string, unknown>).sysparm_offset)).toEqual([0, 20, 40]);
         expect(new Set(given.map(row => row.number)).size).toBe(given.length);
         expect(result).toMatchObject({ bySysId: false, repeated: 1 });
@@ -257,9 +335,10 @@ describe('RecordPages.read', () => {
         onRead = () => {
             for (let index = 0; index < 20; index++) rows.push({ number: 'NEW', short_description: '', sys_id: id(created++) });
         };
-        const { result } = await readAll();
+        const { result } = await readAll({ includeTraversal: true });
         expect(result.more).toBe(true);
         expect(result.pages).toBeLessThan(20);
+        expect(result.traversal).toMatchObject({ windowsRead: result.pages, gapObserved: false, differenceFromInitial: null });
     });
 
     it('reads a page that ends on a sys_id that is a name, and goes on by offset', async () => {
